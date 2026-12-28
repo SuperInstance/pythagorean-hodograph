@@ -32,6 +32,8 @@ exact frames (rational PH, v0.4).
 | Many points, one path | `PhSpline::catmull_rom_planar` / `catmull_rom_spatial`, or `PhSpline::hermite_*` with derivative data |
 | Is this Bézier curve PH? (proof, not estimate) | `exact::verify_ph_planar` / `verify_ph_spatial` |
 
+**Spline signatures and imports.** `PhSpline::catmull_rom_planar(points: &[Vec2<S>]) -> Result<PhSpline<PlanarPhQuintic<S>>>` (spatial: `&[Vec3<S>]` → `PhSpline<SpatialPhQuintic<S>>`). `PhSpline` does **not** implement `PhCurve` — its `point` / `total_arc_length` / `param_at_arclength` are inherent methods, so **no trait import** is needed for splines (unlike single curves, where `use pythagorean_hodograph::PhCurve;` is required). Waypoint input: at least 2 points, no duplicate consecutive points (see the failure table).
+
 **Which branch of a SolutionSet?**
 
 Hermite solvers return *all* branches (4 for quintics, 2 sign
@@ -72,6 +74,7 @@ candidates for cubics) because the choice is a modelling decision:
 | Symptom | Cause | Remedy |
 |---|---|---|
 | `Error::ZeroDerivative` | Hermite data has a zero end derivative; a PH curve's σ would vanish there and the pre-image construction divides by it | Give the endpoint a direction (even a small one), or split the path so the stop is a waypoint, not a Hermite derivative |
+| `Error::ZeroDerivative` from a `catmull_rom_*` factory | A derived Catmull-Rom derivative is zero: duplicate consecutive waypoints, or a path that exactly backtracks so a station's two neighbours coincide | Deduplicate the waypoint list; nudge exact backtracks apart |
 | `Error::ZeroPreimage` | `from_preimage` with all-zero coefficients, or `verify_ph_*` on a constant curve | The input is a point, not a curve |
 | `Error::NotPh` from `from_control_points` | The control points are not (within tol) a PH curve — *or*, spatial only, the curve is PH but in a foreign pre-image gauge (DECISIONS D8) | Planar: believe it, or loosen `tol`. Spatial: if the curve came from another solver's Hermite output, that is expected; reconstruct via *its* solver or wait for 0.3 identification |
 | `Error::ArclengthOutOfRange` | `param_at_arclength(s)` with s outside [0, total] | Clamp at your call site if rounding is the cause (spline joints already absorb one-ulp overshoot internally); otherwise the request is genuinely past the end |
@@ -94,6 +97,23 @@ let total = spline.total_arc_length();
 let u = spline.param_at_arclength(0.5 * total)?; // parameter at half length
 let station = spline.point(u);
 ```
+
+### 1b. Planar spline through waypoints, point at a fraction of the route
+
+```rust
+use pythagorean_hodograph::{PhSpline, Vec2};
+
+let waypoints = [
+    Vec2::new(0.0, 0.0), Vec2::new(300.0, 80.0),
+    Vec2::new(650.0, 40.0), Vec2::new(1000.0, 200.0),
+];
+let route = PhSpline::catmull_rom_planar(&waypoints).unwrap();
+let total = route.total_arc_length();
+let u = route.param_at_arclength(0.6 * total).unwrap(); // u is NOT the fraction
+let p = route.point(u);                                  // point at 60% of the route
+```
+
+(This is the cold-agent test's task shape — see `docs/COLD-AGENT-TEST.md` and `examples/cold_agent_task.rs`.)
 
 ### 2. Pacing along a route (the march pattern)
 

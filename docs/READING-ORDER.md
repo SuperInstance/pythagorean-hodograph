@@ -14,7 +14,7 @@ Two ways in, depending on why you are here.
    - proving a curve is PH → `certify_curve.rs`
    - pacing along a route → `march_route.rs`
 3. **The rustdoc for the two or three items you are calling** —
-   every public item has a runnable example; `cargo doc --open`
+   every factory and primary query carries a runnable, doc-tested example; `cargo doc --open`
    or docs.rs.
 4. Only if something surprises you: `DECISIONS.md` D2 and D8
    (the two places behaviour is deliberately non-obvious).

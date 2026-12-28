@@ -94,7 +94,18 @@ impl<C: PhCurve> PhSpline<C> {
         (k, (u - self.breaks[k].clone()) / span)
     }
 
-    /// Point at global parameter `u ∈ [0, 1]`.
+    /// Point at global parameter `u ∈ [0, 1]`. Note `u` is
+    /// chord-weighted, **not** an arc-length fraction — for
+    /// arc-length stations use [`Self::param_at_arclength`] first.
+    ///
+    /// # Example
+    /// ```
+    /// use pythagorean_hodograph::{PhSpline, Vec2};
+    /// let pts = [Vec2::new(0.0, 0.0), Vec2::new(1.0, 0.5), Vec2::new(2.0, 0.0)];
+    /// let spline = PhSpline::catmull_rom_planar(&pts).unwrap();
+    /// let mid = spline.point(0.5);
+    /// assert!(mid.x > 0.9 && mid.x < 1.1);
+    /// ```
     pub fn point(&self, u: C::S) -> C::Point {
         let (k, t) = self.locate(u);
         self.segments[k].point(t)
@@ -124,13 +135,38 @@ impl<C: PhCurve> PhSpline<C> {
         self.cumlen[k].clone() + self.segments[k].arc_length(t)
     }
 
-    /// Total arc length.
+    /// Total arc length (sum of the segments' polynomial arc
+    /// lengths — exact for exact scalars).
+    ///
+    /// These methods are *inherent* on `PhSpline`: a spline does
+    /// not implement [`PhCurve`] (no single speed polynomial), so
+    /// no trait import is needed — unlike single curves.
+    ///
+    /// # Example
+    /// ```
+    /// use pythagorean_hodograph::{PhSpline, Vec2};
+    /// let pts = [Vec2::new(0.0, 0.0), Vec2::new(3.0, 4.0)];
+    /// let spline = PhSpline::catmull_rom_planar(&pts).unwrap();
+    /// assert!(spline.total_arc_length() >= 5.0);
+    /// ```
     pub fn total_arc_length(&self) -> C::S {
         self.total.clone()
     }
 
     /// Arc-length inversion across the whole spline: walk segments
-    /// by length, then invert within the segment.
+    /// by length, then invert within the segment. `s` outside
+    /// `[0, total_arc_length()]` is `Error::ArclengthOutOfRange`.
+    ///
+    /// # Example
+    /// ```
+    /// use pythagorean_hodograph::{PhSpline, Vec2};
+    /// let pts = [Vec2::new(0.0, 0.0), Vec2::new(1.0, 0.5), Vec2::new(2.0, 0.0)];
+    /// let spline = PhSpline::catmull_rom_planar(&pts).unwrap();
+    /// let total = spline.total_arc_length();
+    /// let u = spline.param_at_arclength(0.6 * total).unwrap();
+    /// let p = spline.point(u); // the point at 60% of the route
+    /// # let _ = p;
+    /// ```
     pub fn param_at_arclength(&self, s: C::S) -> Result<C::S>
     where
         C::S: Float,
@@ -168,13 +204,50 @@ fn chord_weights<P: Clone, S: Float>(pts: &[P], dist: impl Fn(P, P) -> S) -> Vec
 impl<S: Float> PhSpline<PlanarPhQuintic<S>> {
     /// Planar PH spline through points, derivatives from
     /// Catmull-Rom differences (all points interpolated).
+    ///
+    /// Signature: `catmull_rom_planar(points: &[Vec2<S>]) ->
+    /// Result<PhSpline<PlanarPhQuintic<S>>>`.
+    ///
+    /// # Input constraints and errors
+    /// Needs at least two points (fewer is `Error::Numerical`,
+    /// from the Hermite factory it delegates to). A station whose
+    /// derived Catmull-Rom derivative is zero surfaces as
+    /// `Error::ZeroDerivative` — that happens with duplicate
+    /// consecutive points, or a path that exactly backtracks so a
+    /// station's two neighbours coincide. Deduplicate waypoints
+    /// first. Otherwise the call succeeds; `unwrap()` after
+    /// validation is reasonable, propagate in library code.
+    ///
+    /// # Example
+    /// ```
+    /// use pythagorean_hodograph::{PhSpline, Vec2};
+    /// let pts = [Vec2::new(0.0, 0.0), Vec2::new(1.0, 0.5), Vec2::new(2.0, 0.0)];
+    /// let spline = PhSpline::catmull_rom_planar(&pts).unwrap();
+    /// let total = spline.total_arc_length();
+    /// let u = spline.param_at_arclength(0.5 * total).unwrap();
+    /// let halfway = spline.point(u);
+    /// # let _ = halfway;
+    /// ```
     pub fn catmull_rom_planar(points: &[Vec2<S>]) -> Result<Self> {
         let data = catmull_rom_data(points);
         Self::hermite_planar(&data, SelectionPolicy::MinBendingJ)
     }
 
     /// Planar PH spline from C¹ Hermite data, choosing each
-    /// segment's branch by `policy`.
+    /// segment's branch by `policy`. Needs at least two data
+    /// points; any segment error (e.g. a zero derivative,
+    /// `Error::ZeroDerivative`) aborts the whole spline.
+    ///
+    /// # Example
+    /// ```
+    /// use pythagorean_hodograph::{PhSpline, SelectionPolicy, Vec2};
+    /// let data = [
+    ///     (Vec2::new(0.0, 0.0), Vec2::new(1.0, 0.0)),
+    ///     (Vec2::new(1.0, 1.0), Vec2::new(0.0, 1.0)),
+    /// ];
+    /// let spline = PhSpline::hermite_planar(&data, SelectionPolicy::MinBendingJ).unwrap();
+    /// assert!(spline.total_arc_length() > 1.0);
+    /// ```
     pub fn hermite_planar(data: &[(Vec2<S>, Vec2<S>)], policy: SelectionPolicy) -> Result<Self> {
         if data.len() < 2 {
             return Err(Error::Numerical { what: "Hermite spline needs at least two data points" });
@@ -196,6 +269,19 @@ impl<S: Float> PhSpline<SpatialPhQuintic<S>> {
     /// Catmull-Rom differences (all points interpolated), with
     /// Euler–Rodrigues frames made continuous across segments by
     /// pre-image sign alignment (DECISIONS D5).
+    ///
+    /// Input constraints mirror
+    /// [`PhSpline<PlanarPhQuintic<S>>::catmull_rom_planar`]:
+    /// at least two points; zero derived derivatives (duplicates,
+    /// exact backtracking) surface as `Error::ZeroDerivative`.
+    ///
+    /// # Example
+    /// ```
+    /// use pythagorean_hodograph::{PhSpline, Vec3};
+    /// let pts = [Vec3::new(0.0, 0.0, 0.0), Vec3::new(1.0, 0.5, 0.2), Vec3::new(2.0, 0.0, 0.0)];
+    /// let spline = PhSpline::catmull_rom_spatial(&pts).unwrap();
+    /// assert!(spline.total_arc_length() > 2.0);
+    /// ```
     pub fn catmull_rom_spatial(points: &[Vec3<S>]) -> Result<Self> {
         let data = catmull_rom_data(points);
         Self::hermite_spatial(&data, SelectionPolicy::MinBendingJ)
@@ -203,7 +289,19 @@ impl<S: Float> PhSpline<SpatialPhQuintic<S>> {
 
     /// Spatial PH spline from C¹ Hermite data, choosing each
     /// segment's branch by `policy`, then aligning pre-image signs
-    /// so the ERF is continuous at the joints.
+    /// so the ERF is continuous at the joints. Needs at least two
+    /// data points; any segment error aborts the whole spline.
+    ///
+    /// # Example
+    /// ```
+    /// use pythagorean_hodograph::{PhSpline, SelectionPolicy, Vec3};
+    /// let data = [
+    ///     (Vec3::new(0.0, 0.0, 0.0), Vec3::new(0.2, 1.0, 0.0)),
+    ///     (Vec3::new(1.0, 0.3, 0.2), Vec3::new(0.2, -1.0, 0.3)),
+    /// ];
+    /// let spline = PhSpline::hermite_spatial(&data, SelectionPolicy::MinBendingJ).unwrap();
+    /// assert!(spline.total_arc_length() > 1.0);
+    /// ```
     pub fn hermite_spatial(data: &[(Vec3<S>, Vec3<S>)], policy: SelectionPolicy) -> Result<Self> {
         if data.len() < 2 {
             return Err(Error::Numerical { what: "Hermite spline needs at least two data points" });

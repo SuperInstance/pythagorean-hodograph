@@ -207,3 +207,16 @@ span{A₀i}), with the H₂/H₃ consistency conditions pinning the
 remaining parameters — is scoped explicitly into the 0.3
 identification work, where the design already puts
 Farouki–Giannelli–Sestini.
+
+## D9 — Cold-agent test run before publish; its gaps fixed as documentation bugs
+
+A zero-shot agent given only this repo completed the spline task
+first-try (total 1052.0080 m; 60% point (615.8041, 36.4791)) and
+filed seven gaps — full report in `docs/COLD-AGENT-TEST.md`. Six
+were fixed before publish: runnable doc examples on all `PhSpline`
+factories and primary queries (the "every public item" claim was
+false there; READING-ORDER wording corrected), spline
+signatures/trait-import asymmetry stated in AGENTS.md and rustdoc,
+Catmull-Rom input constraints + error guidance documented, planar
+fractional-station recipe added (Recipe 1b). Gap 7 (output
+precision) noted as cosmetic, not fixed.
