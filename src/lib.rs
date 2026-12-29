@@ -107,12 +107,16 @@
 #![cfg_attr(not(feature = "std"), no_std)]
 #![warn(missing_docs)]
 
+#[cfg(all(feature = "feedrate", not(any(feature = "std", feature = "libm"))))]
+compile_error!("feature `feedrate` needs a square root: enable `std` or `libm`");
+
 extern crate alloc;
 
 pub mod bern;
 pub mod curve;
 pub mod error;
 pub mod geom;
+pub mod offset;
 pub mod planar;
 pub mod scalar;
 pub mod spatial;
@@ -122,11 +126,18 @@ pub mod spline;
 pub mod compat;
 #[cfg(feature = "exact")]
 pub mod exact;
+#[cfg(feature = "feedrate")]
+pub mod feedrate;
+#[cfg(any(feature = "glam-034", feature = "mint"))]
+pub mod interop;
 
 pub use bern::Bern;
-pub use curve::{PhCurve, PlanarCurve, SelectionPolicy, Solution, SolutionSet, SpatialCurve};
+pub use curve::{
+    ArcLengthInverse, PhCurve, PlanarCurve, SelectionPolicy, Solution, SolutionSet, SpatialCurve,
+};
 pub use error::{Error, Result};
 pub use geom::{Cx, Quat, Vec2, Vec3};
+pub use offset::RationalBezier2;
 pub use planar::{PlanarPhCubic, PlanarPhQuintic};
 pub use scalar::{Field, Float, Real};
 pub use spatial::SpatialPhQuintic;

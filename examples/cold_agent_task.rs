@@ -32,5 +32,8 @@ fn main() {
     let s = 0.6 * total;
     let u = route.param_at_arclength(s).unwrap();
     let p = route.point(u);
-    println!("point at 60% of arc length (s = {s:.4} m): ({:.4}, {:.4})", p.x, p.y);
+    println!(
+        "point at 60% of arc length (s = {s:.4} m): ({:.4}, {:.4})",
+        p.x, p.y
+    );
 }

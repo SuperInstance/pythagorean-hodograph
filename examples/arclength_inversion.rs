@@ -21,7 +21,10 @@ fn main() {
     )
     .unwrap();
     let total = curve.total_arc_length();
-    println!("total arc length: {total:.15} (exactly 7/15 = {:.15})", 7.0 / 15.0);
+    println!(
+        "total arc length: {total:.15} (exactly 7/15 = {:.15})",
+        7.0 / 15.0
+    );
 
     for i in 0..=8 {
         let s = total * i as f64 / 8.0;

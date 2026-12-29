@@ -17,21 +17,23 @@
 
 #[cfg(feature = "exact")]
 fn main() {
-    use pythagorean_hodograph::exact::{
-        certify_arclength_bracket, verify_ph_planar, PhVerdict,
-    };
+    use pythagorean_hodograph::exact::{certify_arclength_bracket, verify_ph_planar, PhVerdict};
     use pythagorean_hodograph::{Cx, Field, PhCurve, PlanarPhQuintic, Rational, Vec2};
 
     let r = |n: i64, d: i64| Rational::from_ratio(n, d);
     let curve = PlanarPhQuintic::<Rational>::from_preimage(
         Vec2::new(r(0, 1), r(0, 1)),
-        [Cx::new(r(1, 1), r(0, 1)), Cx::new(r(0, 1), r(1, 1)), Cx::new(r(-1, 1), r(0, 1))],
+        [
+            Cx::new(r(1, 1), r(0, 1)),
+            Cx::new(r(0, 1), r(1, 1)),
+            Cx::new(r(-1, 1), r(0, 1)),
+        ],
     )
     .unwrap();
     let ctrl = curve.control_points();
 
     match verify_ph_planar(&ctrl).unwrap() {
-        PhVerdict::Ph { sigma } => {
+        PhVerdict::Ph { sigma, .. } => {
             println!("verdict: PH, sigma (power basis) = {:?}", sigma.coeffs());
             // Recompute the certificate independently: sigma^2 must
             // equal x'^2 + y'^2. (The battery does this in full;
@@ -42,6 +44,7 @@ fn main() {
             println!("certificate spot-check: sigma^2 has degree 8, constant term 1 — consistent");
         }
         PhVerdict::NotPh => println!("verdict: NOT PH (unexpected for this curve)"),
+        _ => unreachable!("PhVerdict is non_exhaustive"),
     }
 
     // Perturb and re-verify.
@@ -50,6 +53,7 @@ fn main() {
     match verify_ph_planar(&bad).unwrap() {
         PhVerdict::Ph { .. } => println!("perturbed curve: PH (unexpected)"),
         PhVerdict::NotPh => println!("perturbed by 1/1000: NOT PH — the verdict is exact"),
+        _ => unreachable!("PhVerdict is non_exhaustive"),
     }
 
     // Certify an arc-length bracket: s(1/2) = 7/30 exactly, and
@@ -63,5 +67,7 @@ fn main() {
 
 #[cfg(not(feature = "exact"))]
 fn main() {
-    println!("this example needs the exact feature: cargo run --example certify_curve --features exact");
+    println!(
+        "this example needs the exact feature: cargo run --example certify_curve --features exact"
+    );
 }

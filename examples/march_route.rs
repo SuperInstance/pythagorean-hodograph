@@ -31,7 +31,10 @@ fn main() {
     ];
     let route = PhSpline::catmull_rom_planar(&waypoints).unwrap();
     let total = route.total_arc_length();
-    println!("route length: {total:.1} m over {} segments", route.segments().len());
+    println!(
+        "route length: {total:.1} m over {} segments",
+        route.segments().len()
+    );
 
     // March at 1.2 m/s (a loaded infantry pace). Column length
     // 180 m. Report head/tail positions every 5 minutes.
@@ -52,7 +55,9 @@ fn main() {
         }
         minute += 5.0;
     }
-    println!("head arrives at {:.1} min; tail clears at {:.1} min",
+    println!(
+        "head arrives at {:.1} min; tail clears at {:.1} min",
         total / pace / 60.0,
-        (total + column) / pace / 60.0);
+        (total + column) / pace / 60.0
+    );
 }

@@ -63,11 +63,21 @@ fn solve_preimage<S: Float>(v: Vec3<S>) -> Quat<S> {
     if v.x >= zero.clone() {
         // Chart B (w = 0): x = sqrt((σ + vx)/2) ≥ sqrt(σ/2) > 0.
         let x = ((sig + v.x.clone()) / two.clone()).sqrt();
-        Quat::new(zero, x.clone(), v.y / (two.clone() * x.clone()), v.z / (two * x))
+        Quat::new(
+            zero,
+            x.clone(),
+            v.y / (two.clone() * x.clone()),
+            v.z / (two * x),
+        )
     } else {
         // Chart A (z = 0): y = sqrt((σ − vx)/2) > sqrt(σ/2) > 0.
         let y = ((sig - v.x) / two.clone()).sqrt();
-        Quat::new(-v.z.clone() / (two.clone() * y.clone()), v.y / (two.clone() * y.clone()), y, zero)
+        Quat::new(
+            -v.z.clone() / (two.clone() * y.clone()),
+            v.y / (two.clone() * y.clone()),
+            y,
+            zero,
+        )
     }
 }
 
@@ -123,10 +133,19 @@ impl<S: Real> SpatialPhQuintic<S> {
         let hod_q: Bern<Quat<S>, 5> =
             bernstein_bilinear::<_, _, _, S, 3, 5>(&preimage, &ia_conj, |p, q| p * q, Quat::zero());
         let hod: Bern<Vec3<S>, 5> = hod_q.map(|q| q.vec());
-        let sigma: Bern<S, 9> =
-            bernstein_bilinear::<_, _, _, S, 3, 9>(&preimage, &preimage, |p, q| p.dot(q), S::zero());
+        let sigma: Bern<S, 9> = bernstein_bilinear::<_, _, _, S, 3, 9>(
+            &preimage,
+            &preimage,
+            |p, q| p.dot(q),
+            S::zero(),
+        );
         let ctrl: Bern<Vec3<S>, 6> = hod.integrate_from(start);
-        Ok(SpatialPhQuintic { preimage, hod, sigma, ctrl })
+        Ok(SpatialPhQuintic {
+            preimage,
+            hod,
+            sigma,
+            ctrl,
+        })
     }
 
     /// The pre-image's Bernstein coefficients — public, as with the
@@ -163,7 +182,14 @@ impl<S: Real> SpatialPhQuintic<S> {
     /// The Bézier control points.
     pub fn control_points(&self) -> [Vec3<S>; 6] {
         let c = self.ctrl.coeffs();
-        [c[0].clone(), c[1].clone(), c[2].clone(), c[3].clone(), c[4].clone(), c[5].clone()]
+        [
+            c[0].clone(),
+            c[1].clone(),
+            c[2].clone(),
+            c[3].clone(),
+            c[4].clone(),
+            c[5].clone(),
+        ]
     }
 
     /// The Euler–Rodrigues frame at `t`, *unnormalised*: the three
@@ -178,13 +204,19 @@ impl<S: Real> SpatialPhQuintic<S> {
         self.preimage.eval(t).hopf()
     }
 
-    fn solution(&self, branch: u8, energy: Option<f64>) -> Solution<Self> {
+    fn solution(
+        &self,
+        branch: u8,
+        energy: Option<f64>,
+        abs_rotation: Option<f64>,
+    ) -> Solution<Self> {
         Solution {
             curve: self.clone(),
             branch,
             arc_length: self.total_arc_length(),
             bending_j: bending_j_spatial(&self.hod),
             bending_energy: energy,
+            abs_rotation,
             residual: None,
         }
     }
@@ -210,7 +242,11 @@ impl<S: Float> SpatialPhQuintic<S> {
     pub fn erf(&self, t: S) -> [Vec3<S>; 3] {
         let sig = self.speed(t.clone());
         let f = self.erf_unnormalized(t);
-        [f[0].clone() / sig.clone(), f[1].clone() / sig.clone(), f[2].clone() / sig]
+        [
+            f[0].clone() / sig.clone(),
+            f[1].clone() / sig.clone(),
+            f[2].clone() / sig,
+        ]
     }
 
     /// C¹ Hermite interpolation: the four spatial PH quintics
@@ -280,9 +316,13 @@ impl<S: Float> SpatialPhQuintic<S> {
                 let a1 = (a0.clone() + a2.clone()) * S::from_ratio(-3, 4) + r / S::from_i64(4);
                 // Rotate the pre-image back: left-multiplication by q
                 // rotates the whole curve by q.
-                let curve = Self::from_preimage(p0.clone(), [q.clone() * a0, q.clone() * a1, q.clone() * a2])?;
+                let curve = Self::from_preimage(
+                    p0.clone(),
+                    [q.clone() * a0, q.clone() * a1, q.clone() * a2],
+                )?;
                 let energy = bending_energy_spatial(&curve);
-                set.push(curve.solution(branch, Some(energy)));
+                let abs_rotation = curve.absolute_rotation().to_f64();
+                set.push(curve.solution(branch, Some(energy), Some(abs_rotation)));
                 branch += 1;
             }
         }
@@ -299,7 +339,9 @@ impl<S: Float> SpatialPhQuintic<S> {
         policy: crate::SelectionPolicy,
     ) -> Result<Self> {
         let set = Self::hermite_c1(p0, d0, p1, d1)?;
-        set.into_best(policy).ok_or(Error::Numerical { what: "spatial Hermite produced no branches" })
+        set.into_best(policy).ok_or(Error::Numerical {
+            what: "spatial Hermite produced no branches",
+        })
     }
 
     /// Reconstruct a spatial PH quintic from Bézier control points,
@@ -355,7 +397,110 @@ impl<S: Float> SpatialPhQuintic<S> {
                 return Ok(sol.curve.clone());
             }
         }
-        Err(Error::NotPh { detail: "no Hermite branch reproduces the control points" })
+        Err(Error::NotPh {
+            detail: "no Hermite branch reproduces the control points",
+        })
+    }
+}
+
+impl<S: Real> SpatialPhQuintic<S> {
+    /// The same curve with its pre-image right-multiplied by the unit
+    /// complex quaternion `q = cos + sin·i` (spec §6.1). The hodograph
+    /// is unchanged (`A q i q* A* = A i A*` for `|q| = 1`), and the
+    /// Euler–Rodrigues normals rotate by angle 2φ about the tangent:
+    /// `e₂ ↦ (c²−s²)e₂ + 2cs·e₃`, `e₃ ↦ −2cs·e₂ + (c²−s²)e₃`.
+    ///
+    /// Requires `cos² + sin² = 1`: exactly for exact scalars (rational
+    /// points on the circle — Pythagorean triples — exist), within
+    /// `8·ε` for floats; otherwise [`Error::InvalidInput`].
+    pub fn gauge_rotated(&self, cos: S, sin: S) -> Result<Self> {
+        let one = S::one();
+        let norm = cos.clone() * cos.clone() + sin.clone() * sin.clone();
+        let diff = (norm - one).abs();
+        if diff > S::epsilon_allowance() {
+            return Err(Error::InvalidInput {
+                what: "gauge rotation requires cos² + sin² = 1",
+            });
+        }
+        // Right-multiply every pre-image coefficient by q = cos + sin·i.
+        // The hodograph (A q i q* A* = A i A*), speed and control
+        // points are unchanged; only the ERF normals rotate.
+        let q = Quat::new(cos, sin, S::zero(), S::zero());
+        let preimage = self.preimage.map(|a| a * q.clone());
+        Ok(SpatialPhQuintic {
+            preimage,
+            hod: self.hod.clone(),
+            sigma: self.sigma.clone(),
+            ctrl: self.ctrl.clone(),
+        })
+    }
+}
+
+/// 8-point Gauss–Legendre rule on one panel `[a, b]`.
+fn gauss8_panel(f: &dyn Fn(f64) -> f64, a: f64, b: f64) -> f64 {
+    const X: [f64; 4] = [
+        0.1834346424956498,
+        0.5255324099163290,
+        0.7966664774136267,
+        0.9602898564975363,
+    ];
+    const W: [f64; 4] = [
+        0.3626837833783620,
+        0.3137066458778873,
+        0.2223810344533745,
+        0.1012285362903763,
+    ];
+    let m = 0.5 * (a + b);
+    let h = 0.5 * (b - a);
+    let mut acc = 0.0_f64;
+    for i in 0..4 {
+        let dx = h * X[i];
+        acc += W[i] * (f(m - dx) + f(m + dx));
+    }
+    acc * h
+}
+
+/// Composite Gauss–Legendre quadrature over [0, 1], doubling the number
+/// of panels until two successive composites agree to 1e-12 relative.
+fn composite_gauss_legendre(f: &dyn Fn(f64) -> f64) -> f64 {
+    let mut panels = 16usize;
+    let mut prev = 0.0_f64;
+    let mut have_prev = false;
+    loop {
+        let mut acc = 0.0_f64;
+        for i in 0..panels {
+            let a = i as f64 / panels as f64;
+            let b = (i + 1) as f64 / panels as f64;
+            acc += gauss8_panel(f, a, b);
+        }
+        if have_prev && (acc - prev).abs() <= 1e-12 * (1.0 + acc.abs()) {
+            return acc;
+        }
+        prev = acc;
+        have_prev = true;
+        if panels >= 4096 {
+            return acc;
+        }
+        panels *= 2;
+    }
+}
+
+impl<S: Float> SpatialPhQuintic<S> {
+    /// The absolute rotation index `R_abs = (1/2π) ∫₀¹ |r′×r″|/σ² dξ`
+    /// (total tangent turning, in turns), by composite Gauss–Legendre
+    /// quadrature with relative accuracy 1e-10 on smooth integrands
+    /// (spec §3.3).
+    pub fn absolute_rotation(&self) -> S {
+        let f = |t: f64| -> f64 {
+            let tt = S::from_f64(t);
+            let d1 = self.deriv(tt.clone());
+            let d2 = self.deriv2(tt.clone());
+            let num = d1.cross(d2).norm_sq().sqrt().to_f64();
+            let sig = self.speed(tt).to_f64();
+            num / (sig * sig)
+        };
+        let total = composite_gauss_legendre(&f);
+        S::from_f64(total / core::f64::consts::TAU)
     }
 }
 

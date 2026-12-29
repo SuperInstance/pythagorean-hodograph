@@ -8,7 +8,7 @@
 
 use pythagorean_hodograph::exact::{
     certify_arclength_bracket, cx_sqrt_exact, poly_sqrt, verify_ph_planar, verify_ph_spatial,
-    PhVerdict, RatPoly,
+    ExactBudget, PhVerdict, RatPoly,
 };
 use pythagorean_hodograph::{
     Cx, Field, PhCurve, PlanarPhCubic, PlanarPhQuintic, Quat, Rational, SpatialPhQuintic, Vec2,
@@ -116,8 +116,8 @@ fn b3_exact_identities() {
 #[test]
 fn b3_spatial_exact() {
     // A(t) = (1, t, 0, 0) in Bernstein: a0=(1,0,0,0), a1=(1,1/2,0,0), a2=(1,1,0,0)
-    // gives A(t) = (1, t, 0, 0); sigma = 1 + t^2; hodograph = (1-t^2, 2t, 0)... 
-    // hopf_i(A) = (w^2+x^2-y^2-z^2, 2(xy+wz), 2(xz-yw)) = (1+t^2, 0, 0)?? 
+    // gives A(t) = (1, t, 0, 0); sigma = 1 + t^2; hodograph = (1-t^2, 2t, 0)...
+    // hopf_i(A) = (w^2+x^2-y^2-z^2, 2(xy+wz), 2(xz-yw)) = (1+t^2, 0, 0)??
     // For A = w + xi with w=1, x=t: e1 = (1 + t^2, 2t*0... let the
     // test assert the *identity* speed^2 == |deriv|^2 and the total
     // length 1 + 1/3 = 4/3 (integral of 1 + t^2), which pins sigma.
@@ -157,7 +157,7 @@ fn b6_verify_ph_verdicts() {
     let c = b1_curve();
     let ctrl = c.control_points();
     match verify_ph_planar(&ctrl).unwrap() {
-        PhVerdict::Ph { sigma } => {
+        PhVerdict::Ph { sigma, .. } => {
             // sigma (power basis) for B1 is 1 - 4t + 8t^2 - 8t^3 + 4t^4.
             let expected = RatPoly::new(vec![r(1, 1), r(-4, 1), r(8, 1), r(-8, 1), r(4, 1)]);
             assert_eq!(sigma, expected);
@@ -168,6 +168,7 @@ fn b6_verify_ph_verdicts() {
             assert_eq!(sq.degree(), Some(8));
         }
         PhVerdict::NotPh => panic!("B1 curve must verify as PH"),
+        _ => unreachable!("PhVerdict is non_exhaustive"),
     }
     // Perturb one control point by 1/1000: verdict flips to NotPh.
     let mut bad = ctrl;
@@ -185,7 +186,10 @@ fn b6_verify_ph_verdicts() {
         Quat::new(r(1, 1), r(1, 1), r(0, 1), r(0, 1)),
     ];
     let sc = SpatialPhQuintic::from_preimage(Vec3::new(r(0, 1), r(0, 1), r(0, 1)), a).unwrap();
-    assert!(matches!(verify_ph_spatial(&sc.control_points()).unwrap(), PhVerdict::Ph { .. }));
+    assert!(matches!(
+        verify_ph_spatial(&sc.control_points()).unwrap(),
+        PhVerdict::Ph { .. }
+    ));
     let mut sbad = sc.control_points();
     sbad[3].y = sbad[3].y.clone() + r(1, 1000);
     assert_eq!(verify_ph_spatial(&sbad).unwrap(), PhVerdict::NotPh);
@@ -195,7 +199,17 @@ fn b6_verify_ph_verdicts() {
 #[test]
 fn b8_yun_squarefree_cases() {
     // (t^2 - 1)^2 (t - 2)^4 is a square.
-    let p = RatPoly::new(vec![r(16, 1), r(-32, 1), r(-8, 1), r(56, 1), r(-31, 1), r(-16, 1), r(22, 1), r(-8, 1), r(1, 1)]);
+    let p = RatPoly::new(vec![
+        r(16, 1),
+        r(-32, 1),
+        r(-8, 1),
+        r(56, 1),
+        r(-31, 1),
+        r(-16, 1),
+        r(22, 1),
+        r(-8, 1),
+        r(1, 1),
+    ]);
     // Build it from factors instead of trusting the literal above:
     let t2m1 = RatPoly::new(vec![r(-1, 1), r(0, 1), r(1, 1)]); // t^2 - 1
     let tm2 = RatPoly::new(vec![r(-2, 1), r(1, 1)]); // t - 2
@@ -204,15 +218,24 @@ fn b8_yun_squarefree_cases() {
         q.clone() * q
     };
     assert_eq!(built, p);
-    let root = poly_sqrt(&p).expect("(t^2-1)^2 (t-2)^4 is a square");
+    let root = poly_sqrt(&p, ExactBudget::default())
+        .unwrap()
+        .expect("(t^2-1)^2 (t-2)^4 is a square");
     assert_eq!(root.clone() * root, p);
     // (t - 1)^3 (t - 2)^2 is not a square (odd multiplicity 3).
     let tm1 = RatPoly::new(vec![r(-1, 1), r(1, 1)]);
     let q = tm1.clone() * tm1.clone() * tm1 * (tm2.clone() * tm2);
-    assert!(poly_sqrt(&q).is_none());
+    assert!(poly_sqrt(&q, ExactBudget::default()).unwrap().is_none());
     // A non-square constant is not a square; 4/9 is.
-    assert!(poly_sqrt(&RatPoly::constant(r(2, 1))).is_none());
-    assert_eq!(poly_sqrt(&RatPoly::constant(r(4, 9))), Some(RatPoly::constant(r(2, 3))));
+    assert!(
+        poly_sqrt(&RatPoly::constant(r(2, 1)), ExactBudget::default())
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        poly_sqrt(&RatPoly::constant(r(4, 9)), ExactBudget::default()).unwrap(),
+        Some(RatPoly::constant(r(2, 3)))
+    );
 }
 
 /// B9: cubic fixtures, exact side.
@@ -253,7 +276,10 @@ fn b9_cubic_fixtures_exact() {
     .unwrap();
     assert_eq!(c.total_arc_length(), r(1, 3));
     assert_eq!(c.speed(r(1, 2)), r(0, 1)); // the cusp, exactly
-    assert!(matches!(verify_ph_planar(&c.control_points()).unwrap(), PhVerdict::Ph { .. }));
+    assert!(matches!(
+        verify_ph_planar(&c.control_points()).unwrap(),
+        PhVerdict::Ph { .. }
+    ));
 }
 
 /// B12: float -> exact certification roundtrip. The f64 B1 curve's
@@ -287,11 +313,20 @@ fn b12_float_exact_roundtrip() {
 #[test]
 fn cx_sqrt_exact_cases() {
     // (3 + 4i) = (2 + i)^2.
-    assert_eq!(cx_sqrt_exact(Cx::new(r(3, 1), r(4, 1))), Some(Cx::new(r(2, 1), r(1, 1))));
+    assert_eq!(
+        cx_sqrt_exact(Cx::new(r(3, 1), r(4, 1))),
+        Some(Cx::new(r(2, 1), r(1, 1)))
+    );
     // 2i = (1 + i)^2.
-    assert_eq!(cx_sqrt_exact(Cx::new(r(0, 1), r(2, 1))), Some(Cx::new(r(1, 1), r(1, 1))));
+    assert_eq!(
+        cx_sqrt_exact(Cx::new(r(0, 1), r(2, 1))),
+        Some(Cx::new(r(1, 1), r(1, 1)))
+    );
     // 1 + i is not a square in Q(i) (|z| = sqrt(2) irrational).
     assert_eq!(cx_sqrt_exact(Cx::new(r(1, 1), r(1, 1))), None);
     // -4 = (2i)^2.
-    assert_eq!(cx_sqrt_exact(Cx::new(r(-4, 1), r(0, 1))), Some(Cx::new(r(0, 1), r(2, 1))));
+    assert_eq!(
+        cx_sqrt_exact(Cx::new(r(-4, 1), r(0, 1))),
+        Some(Cx::new(r(0, 1), r(2, 1)))
+    );
 }

@@ -21,7 +21,8 @@ pub enum Error {
     /// The supplied Bézier control points are not those of a PH curve
     /// of the requested form. `residual` is the displacement defect
     /// (control points the construction *would* produce, minus the
-    /// ones supplied) in the caller's scalar, where computable.
+    /// ones supplied). (0.1's doc promised a `residual` field that
+    /// never existed; 0.2 says only what is there.)
     NotPh {
         /// Human-readable detail about which constraint failed.
         detail: &'static str,
@@ -44,6 +45,31 @@ pub enum Error {
         /// Which budget tripped.
         what: &'static str,
     },
+    /// The data are PH, but no pre-image of the requested form exists
+    /// over the requested scalar: rational control points whose
+    /// hodograph is `c·w²` with `c` not a square in ℚ (so
+    /// `w ∉ ℚ(i)[ξ]`), or a non-primitive PH curve `r′ = h·w²` with a
+    /// non-constant real factor `h` (no polynomial `w` at all). 0.1
+    /// reported both as [`Error::NotPh`], which was false.
+    NoPreimage,
+    /// The parametric speed σ vanishes somewhere on the path, so arc
+    /// length does not determine the parameter and feedrate planning
+    /// is undefined there.
+    ZeroSpeed,
+    /// An input violated a documented precondition (non-finite or
+    /// non-positive limit, empty spline, ...).
+    InvalidInput {
+        /// What was wrong.
+        what: &'static str,
+    },
+    /// A feasible plan does not exist under the given limits and
+    /// options (e.g. a start speed above the path's limits), or the
+    /// verification tolerance could not be met within the
+    /// refinement budget.
+    Infeasible {
+        /// What could not be satisfied.
+        what: &'static str,
+    },
     /// The solver itself failed on data that should have been
     /// solvable (a bug, or data at the edge of the formulation's
     /// charts). Distinct from [`Error::NotPh`]: the data may well be
@@ -63,6 +89,13 @@ impl fmt::Display for Error {
             Error::ArclengthOutOfRange => write!(f, "arc-length target outside [0, total]"),
             Error::Unsupported { what } => write!(f, "unsupported for this scalar type: {what}"),
             Error::BudgetExceeded { what } => write!(f, "exact-arithmetic budget exceeded: {what}"),
+            Error::NoPreimage => write!(
+                f,
+                "PH, but no pre-image of the requested form exists over this scalar"
+            ),
+            Error::ZeroSpeed => write!(f, "parametric speed vanishes on the path"),
+            Error::InvalidInput { what } => write!(f, "invalid input: {what}"),
+            Error::Infeasible { what } => write!(f, "infeasible: {what}"),
             Error::Numerical { what } => write!(f, "solver failure: {what}"),
         }
     }

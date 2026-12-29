@@ -35,8 +35,13 @@ fn main() {
     let stations = 10;
     for i in 0..=stations {
         let s = total * i as f64 / stations as f64;
-        let u = spline.param_at_arclength(s).expect("s is in range by construction");
+        let u = spline
+            .param_at_arclength(s)
+            .expect("s is in range by construction");
         let p = spline.point(u);
-        println!("s = {s:7.4}  u = {u:.4}  point = ({:7.4}, {:7.4}, {:7.4})", p.x, p.y, p.z);
+        println!(
+            "s = {s:7.4}  u = {u:.4}  point = ({:7.4}, {:7.4}, {:7.4})",
+            p.x, p.y, p.z
+        );
     }
 }

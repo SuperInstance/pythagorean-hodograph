@@ -168,7 +168,10 @@ impl<T: Curve3> Curve3 for Spline<T> {
     }
     fn arc_length(&self, u: f32) -> f32 {
         let (u, i) = self.normalize(u);
-        self.segments[0..i].iter().map(|h| h.arc_length(1.0)).sum::<f32>()
+        self.segments[0..i]
+            .iter()
+            .map(|h| h.arc_length(1.0))
+            .sum::<f32>()
             + self.segments[i].arc_length(u)
     }
 }
@@ -202,7 +205,9 @@ impl Spline<QuinticPHCurve> {
                 // panicking, matching the incumbent's infallible
                 // signature. (With Catmull-Rom data from distinct
                 // points this does not occur.)
-                if let Some(seg) = QuinticPHCurve::from_hermite(pts[i], pts[i + 1], deriv(i), deriv(i + 1)) {
+                if let Some(seg) =
+                    QuinticPHCurve::from_hermite(pts[i], pts[i + 1], deriv(i), deriv(i + 1))
+                {
                     segments.push(seg);
                 }
             }

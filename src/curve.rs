@@ -83,48 +83,125 @@ pub trait PhCurve: Clone {
     where
         Self::S: Float,
     {
+        // Spec §4.1: start the safeguarded Newton from the rectilinear
+        // estimate s/total, which is exactly the warm-started solver
+        // with that hint. A zero total (degenerate curve) cannot be
+        // divided by; hand the solver a zero hint and let the range
+        // check and endpoint short-circuits settle it.
+        let total = self.total_arc_length();
+        let hint = if total.is_zero() {
+            Self::S::zero()
+        } else {
+            s.clone() / total
+        };
+        self.param_at_arclength_from(s, hint)
+    }
+}
+
+/// Warm-started arc-length inversion (0.2), as a separate trait so the
+/// method is available on every [`PhCurve`] without changing
+/// `PhCurve`'s required items.
+pub trait ArcLengthInverse: PhCurve
+where
+    Self::S: Float,
+{
+    /// The parameter `t` with `arc_length(t) = s`, starting the
+    /// safeguarded Newton iteration at `hint` (clamped to `[0, 1]`).
+    ///
+    /// Contract (spec §4.1): returns `t ∈ [0, 1]` with
+    /// `|arc_length(t) − s| ≤ 16·ε·total_arc_length()`, where
+    /// `ε = S::epsilon()`, for every `s ∈ [0, total]` and every
+    /// hint; the result does not depend on the hint beyond that
+    /// tolerance. Allocation-free. `s` outside `[0, total]` is
+    /// [`Error::ArclengthOutOfRange`].
+    fn param_at_arclength_from(&self, s: Self::S, hint: Self::S) -> Result<Self::S>;
+}
+
+impl<C> ArcLengthInverse for C
+where
+    C: PhCurve,
+    C::S: Float,
+{
+    fn param_at_arclength_from(&self, s: Self::S, hint: Self::S) -> Result<Self::S> {
         let zero = Self::S::zero();
         let one = Self::S::one();
+        let two = one.clone() + one.clone();
         let total = self.total_arc_length();
-        if s < zero.clone() || s > total.clone() {
+        if s < zero || s > total {
             return Err(Error::ArclengthOutOfRange);
         }
-        if s == zero.clone() {
+        // Endpoints are exact: the residual there is identically zero.
+        if s == zero {
             return Ok(zero);
         }
-        if s == total.clone() {
+        if s == total {
             return Ok(one);
         }
+        // Contract tolerance: |arc_length(t) - s| <= 16 * eps * total.
+        // Scaled by epsilon (not a hard-coded 1e-13) so f32 terminates
+        // on the residual rather than on the iteration cap.
+        let tol = Self::S::from_f64(16.0) * Self::S::epsilon() * total.clone();
+
+        // Bracket [lo, hi] with arc_length(lo) < s < arc_length(hi);
+        // both endpoint short-circuits above guarantee strictness.
         let mut lo = zero.clone();
-        let mut hi = one.clone();
-        let mut t = s.clone() / total.clone();
-        let tol = 1e-13 * (1.0 + total.to_f64());
-        for _ in 0..100 {
+        let mut hi = one;
+        // Clamp the hint to [0, 1]; a non-finite hint (e.g. NaN) fails
+        // the range check and starts from the midpoint instead.
+        let mut t = if hint >= lo && hint <= hi {
+            hint
+        } else {
+            (lo.clone() + hi.clone()) / two.clone()
+        };
+        // Remember the best iterate so far: if the bracket collapses in
+        // floating point (lo and hi adjacent), the best residual wins.
+        let mut best_t = t.clone();
+        let mut best_err: Option<Self::S> = None;
+
+        for _ in 0..200 {
             let st = self.arc_length(t.clone());
             let err = st - s.clone();
-            if err.to_f64().abs() <= tol {
+            let abs_err = err.clone().abs();
+            if best_err.as_ref().map_or(true, |b| abs_err < *b) {
+                best_err = Some(abs_err.clone());
+                best_t = t.clone();
+            }
+            if abs_err <= tol {
                 return Ok(t);
             }
-            if err > zero.clone() {
+            // Tighten the bracket around the root.
+            if err > zero {
                 hi = t.clone();
             } else {
                 lo = t.clone();
             }
+            // Safeguarded Newton: step on F(t) = arc_length(t) - s,
+            // whose derivative is the speed sigma(t) >= 0.
+            let mid = (lo.clone() + hi.clone()) / two.clone();
             let sig = self.speed(t.clone());
-            let mut tn = if sig > zero.clone() {
+            let mut tn = if sig > zero {
                 t.clone() - err / sig
             } else {
-                (lo.clone() + hi.clone()) / (one.clone() + one.clone())
+                // Zero speed: Newton is undefined here, bisect.
+                mid.clone()
             };
-            if tn <= lo || tn >= hi {
-                tn = (lo.clone() + hi.clone()) / (one.clone() + one.clone());
+            // Keep the iterate strictly inside the bracket; if Newton
+            // leaves it (or lands on a boundary, or is non-finite),
+            // fall back to the bisection midpoint.
+            if !(tn > lo && tn < hi) {
+                tn = mid;
+            }
+            if tn == lo || tn == hi || tn == t {
+                // Bracket is adjacent in floating point: no further
+                // progress is representable. Return the best residual.
+                return Ok(best_t);
             }
             t = tn;
-            if (hi.clone() - lo.clone()).to_f64() < 1e-15 {
-                return Ok(t);
-            }
         }
-        Ok(t)
+        // Iteration cap (not expected to be reached): return the best
+        // iterate seen, which still satisfies the contract whenever the
+        // loop exited via the residual test.
+        Ok(best_t)
     }
 }
 
@@ -189,6 +266,7 @@ where
 /// needed to choose among branches knowingly.
 #[derive(Clone, Copy, Debug)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
 pub struct Solution<C: PhCurve> {
     /// The curve itself.
     pub curve: C,
@@ -207,6 +285,12 @@ pub struct Solution<C: PhCurve> {
     /// adaptive quadrature on Float paths; `None` on exact paths.
     /// Reported, never silently used as an "exact" value.
     pub bending_energy: Option<f64>,
+    /// The absolute rotation index `R_abs = (1/2π) ∫|κ| ds` — the
+    /// total turning of the tangent, in turns (0.2, spec §3.3).
+    /// Planar Float paths: closed form from the pre-image roots.
+    /// Spatial Float paths: Gauss–Legendre quadrature. `None` on
+    /// exact paths.
+    pub abs_rotation: Option<f64>,
     /// Displacement residual for constructions that cannot impose
     /// the endpoint displacement exactly (planar cubic Hermite —
     /// DECISIONS D7): `|ΔP_implied − ΔP_given|`. `None` where the
@@ -217,7 +301,15 @@ pub struct Solution<C: PhCurve> {
 /// How [`SolutionSet::best`] chooses among branches.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
 pub enum SelectionPolicy {
+    /// Minimise the absolute rotation index `R_abs` (0.2 default,
+    /// spec §3.3): similarity- and reparametrisation-invariant, closed
+    /// form for planar curves, and the PH literature's shape criterion
+    /// (Farouki & Neff 1995; Moon, Farouki & Choi 2001). Ties (within
+    /// 1e-12) break by `MinBendingJ`. Falls back to `MinBendingJ` when
+    /// no branch carries `abs_rotation` (exact paths).
+    MinAbsoluteRotation,
     /// Minimise the exact functional J = ∫|r″|² (default; the only
     /// policy available on exact paths).
     MinBendingJ,
@@ -245,10 +337,22 @@ pub struct SolutionSet<C: PhCurve, const N: usize = 8> {
     truncated: bool,
 }
 
+impl Default for SelectionPolicy {
+    /// [`SelectionPolicy::MinAbsoluteRotation`] (0.2; see spec §3.3
+    /// for the simulation that moved the default off `MinBendingJ`).
+    fn default() -> Self {
+        SelectionPolicy::MinAbsoluteRotation
+    }
+}
+
 impl<C: PhCurve, const N: usize> SolutionSet<C, N> {
     /// An empty set.
     pub fn new() -> Self {
-        SolutionSet { branches: core::array::from_fn(|_| None), len: 0, truncated: false }
+        SolutionSet {
+            branches: core::array::from_fn(|_| None),
+            len: 0,
+            truncated: false,
+        }
     }
 
     /// Add a branch. If the set is full, the branch is dropped and
@@ -280,11 +384,21 @@ impl<C: PhCurve, const N: usize> SolutionSet<C, N> {
 
     /// Iterate over the branches.
     pub fn iter(&self) -> impl Iterator<Item = &Solution<C>> {
-        self.branches[..self.len].iter().map(|b| b.as_ref().expect("filled"))
+        self.branches[..self.len]
+            .iter()
+            .map(|b| b.as_ref().expect("filled"))
     }
 
     /// The branch chosen by `policy`, if the set is non-empty.
     pub fn best(&self, policy: SelectionPolicy) -> Option<&Solution<C>> {
+        if policy == SelectionPolicy::MinAbsoluteRotation {
+            if let Some(b) = self.best_by_abs_rotation() {
+                return Some(b);
+            }
+            // No branch carries abs_rotation (exact paths): fall back
+            // to the exact functional (spec §3.3).
+            return self.best(SelectionPolicy::MinBendingJ);
+        }
         if policy == SelectionPolicy::MinBendingEnergy {
             if let Some(b) = self.best_by_energy() {
                 return Some(b);
@@ -301,12 +415,36 @@ impl<C: PhCurve, const N: usize> SolutionSet<C, N> {
                 SelectionPolicy::MinArcLength => cand.arc_length < champion.arc_length,
                 SelectionPolicy::MaxArcLength => cand.arc_length > champion.arc_length,
                 SelectionPolicy::MinBendingEnergy => unreachable!("handled above"),
+                SelectionPolicy::MinAbsoluteRotation => unreachable!("handled above"),
             };
             if better {
                 champion = cand;
             }
         }
         Some(champion)
+    }
+
+    /// Minimum `abs_rotation`; ties within 1e-12 break by
+    /// `bending_j` (spec §3.3). `None` when no branch carries it.
+    fn best_by_abs_rotation(&self) -> Option<&Solution<C>> {
+        let mut champion: Option<&Solution<C>> = None;
+        for cand in self.iter() {
+            let Some(ar) = cand.abs_rotation else {
+                continue;
+            };
+            match champion {
+                None => champion = Some(cand),
+                Some(ch) => {
+                    let car = ch.abs_rotation.expect("champion has abs_rotation");
+                    if ar < car - 1e-12 {
+                        champion = Some(cand);
+                    } else if (ar - car).abs() <= 1e-12 && cand.bending_j < ch.bending_j {
+                        champion = Some(cand);
+                    }
+                }
+            }
+        }
+        champion
     }
 
     fn best_by_energy(&self) -> Option<&Solution<C>> {

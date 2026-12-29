@@ -1,3 +1,8 @@
+//! TODO(0.2 §4.2): `map`, `derivative`, `integrate_from` and
+//! `bernstein_bilinear` collect into a `Vec` on every call; the evaluation
+//! paths must not allocate. Store derived polynomials at construction and
+//! build fixed-capacity outputs in place.
+//!
 //! Bernstein-basis polynomials with a fixed coefficient capacity and
 //! a runtime degree: `Bern<T, CAP>`.
 //!
@@ -42,7 +47,10 @@ impl<T: Clone, const CAP: usize> Bern<T, CAP> {
     /// Build from coefficients (index = Bernstein index). Panics if
     /// more than `CAP` coefficients are given or the slice is empty.
     pub fn from_coeffs(coeffs: &[T]) -> Self {
-        assert!(!coeffs.is_empty(), "a polynomial needs at least one coefficient");
+        assert!(
+            !coeffs.is_empty(),
+            "a polynomial needs at least one coefficient"
+        );
         assert!(coeffs.len() <= CAP, "coefficient count exceeds capacity");
         let arr = core::array::from_fn(|i| {
             if i < coeffs.len() {
@@ -51,12 +59,18 @@ impl<T: Clone, const CAP: usize> Bern<T, CAP> {
                 coeffs[0].clone()
             }
         });
-        Bern { coeffs: arr, len: coeffs.len() }
+        Bern {
+            coeffs: arr,
+            len: coeffs.len(),
+        }
     }
 
     /// The constant polynomial.
     pub fn constant(v: T) -> Self {
-        Bern { coeffs: core::array::from_fn(|_| v.clone()), len: 1 }
+        Bern {
+            coeffs: core::array::from_fn(|_| v.clone()),
+            len: 1,
+        }
     }
 
     /// Polynomial degree.
@@ -80,8 +94,20 @@ impl<T: Clone, const CAP: usize> Bern<T, CAP> {
     /// real parts). Output capacity may differ.
     pub fn map<V: Clone, const CO: usize>(&self, f: impl Fn(T) -> V) -> Bern<V, CO> {
         assert!(self.len <= CO, "map exceeds output capacity");
-        let vals: alloc::vec::Vec<V> = self.coeffs().iter().map(|c| f(c.clone())).collect();
-        Bern::from_coeffs(&vals)
+        // Fixed-capacity, in place (spec §4.2): no allocation. Unused
+        // slots mirror `from_coeffs` (a clone of the first coefficient).
+        let first = f(self.coeffs[0].clone());
+        let coeffs = core::array::from_fn(|i| {
+            if i < self.len {
+                f(self.coeffs[i].clone())
+            } else {
+                first.clone()
+            }
+        });
+        Bern {
+            coeffs,
+            len: self.len,
+        }
     }
 }
 
@@ -121,10 +147,12 @@ where
             return Bern::from_coeffs(&[z]);
         }
         let n = S::from_i64(self.degree() as i64);
-        let vals: alloc::vec::Vec<T> = (0..self.len - 1)
-            .map(|i| (self.coeffs[i + 1].clone() - self.coeffs[i].clone()) * n.clone())
-            .collect();
-        Bern::from_coeffs(&vals)
+        let len = self.len - 1;
+        // Fixed-capacity, in place (spec §4.2): no allocation.
+        let diff = |i: usize| (self.coeffs[i + 1].clone() - self.coeffs[i].clone()) * n.clone();
+        let first = diff(0);
+        let coeffs = core::array::from_fn(|i| if i < len { diff(i) } else { first.clone() });
+        Bern { coeffs, len }
     }
 
     /// The integral curve starting at `start`:
@@ -138,14 +166,23 @@ where
     {
         assert!(self.len < CO, "integral exceeds output capacity");
         let n1 = S::from_i64(self.len as i64); // degree + 1
-        let mut vals: alloc::vec::Vec<T> = alloc::vec::Vec::with_capacity(self.len + 1);
-        let mut acc = start.clone() - start.clone(); // zero of the coefficient type
-        vals.push(start.clone());
-        for k in 1..=self.len {
-            acc = acc + self.coeffs[k - 1].clone();
-            vals.push(start.clone() + acc.clone() / n1.clone());
-        }
-        Bern::from_coeffs(&vals)
+        let len = self.len + 1;
+        // Fixed-capacity, in place (spec §4.2): no allocation.
+        // Coefficient k >= 1 is start + (sum_{j<k} p_j) / n1; the
+        // partial sum is recomputed per coefficient (degree <= 8).
+        let coeff = |k: usize| -> T {
+            if k == 0 {
+                return start.clone();
+            }
+            let mut acc = start.clone() - start.clone(); // zero of the coefficient type
+            for j in 0..k {
+                acc = acc + self.coeffs[j].clone();
+            }
+            start.clone() + acc / n1.clone()
+        };
+        let first = start.clone();
+        let coeffs = core::array::from_fn(|i| if i < len { coeff(i) } else { first.clone() });
+        Bern { coeffs, len }
     }
 }
 
@@ -202,21 +239,24 @@ where
     let n = b.degree();
     let deg = m + n;
     assert!(deg < CO, "bilinear product exceeds output capacity");
-    let mut out: alloc::vec::Vec<V> = alloc::vec::Vec::with_capacity(deg + 1);
-    for k in 0..=deg {
+    let len = deg + 1;
+    // Fixed-capacity, in place (spec §4.2): no allocation.
+    let coeff = |k: usize| -> V {
         let mut acc = zero.clone();
         let lo = k.saturating_sub(n);
         let hi = k.min(m);
         for i in lo..=hi {
             let j = k - i;
             // weight = C(m,i) C(n,j) / C(m+n,k)
-            let w = S::from_i64(binom(m, i)) * S::from_i64(binom(n, j))
-                / S::from_i64(binom(deg, k));
+            let w =
+                S::from_i64(binom(m, i)) * S::from_i64(binom(n, j)) / S::from_i64(binom(deg, k));
             acc = acc + f(a.coeff(i), b.coeff(j)) * w;
         }
-        out.push(acc);
-    }
-    Bern::from_coeffs(&out)
+        acc
+    };
+    let first = coeff(0);
+    let coeffs = core::array::from_fn(|k| if k < len { coeff(k) } else { first.clone() });
+    Bern { coeffs, len }
 }
 
 // Manual serde impls: serde covers [T; N] only for N <= 32, and
@@ -236,7 +276,9 @@ impl<T: Clone + serde::Serialize, const CAP: usize> serde::Serialize for Bern<T,
 }
 
 #[cfg(feature = "serde")]
-impl<'de, T: Clone + serde::Deserialize<'de>, const CAP: usize> serde::Deserialize<'de> for Bern<T, CAP> {
+impl<'de, T: Clone + serde::Deserialize<'de>, const CAP: usize> serde::Deserialize<'de>
+    for Bern<T, CAP>
+{
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let v = alloc::vec::Vec::<T>::deserialize(deserializer)?;
         if v.is_empty() || v.len() > CAP {

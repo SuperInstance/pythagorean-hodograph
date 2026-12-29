@@ -25,10 +25,25 @@ fn v3_close(a: Vec3<f64>, b: Vec3<f64>, tol: f64) -> bool {
 #[test]
 fn b4_hermite_reproduction() {
     let cases: [Hermite2; 3] = [
-        (Vec2::new(0.0, 0.0), Vec2::new(1.0, 0.0), Vec2::new(1.0, 1.0), Vec2::new(0.0, 1.0)),
-        (Vec2::new(0.0, 0.0), Vec2::new(0.2, 1.0), Vec2::new(1.0, 0.3), Vec2::new(0.2, -1.0)),
+        (
+            Vec2::new(0.0, 0.0),
+            Vec2::new(1.0, 0.0),
+            Vec2::new(1.0, 1.0),
+            Vec2::new(0.0, 1.0),
+        ),
+        (
+            Vec2::new(0.0, 0.0),
+            Vec2::new(0.2, 1.0),
+            Vec2::new(1.0, 0.3),
+            Vec2::new(0.2, -1.0),
+        ),
         // Near-antiparallel end tangents (the incumbent's weak spot):
-        (Vec2::new(0.0, 0.0), Vec2::new(1.0, 1e-7), Vec2::new(1.0, 0.0), Vec2::new(-1.0, 2e-7)),
+        (
+            Vec2::new(0.0, 0.0),
+            Vec2::new(1.0, 1e-7),
+            Vec2::new(1.0, 0.0),
+            Vec2::new(-1.0, 2e-7),
+        ),
     ];
     for (p0, d0, p1, d1) in cases {
         let set = PlanarPhQuintic::hermite_c1(p0, d0, p1, d1).unwrap();
@@ -45,15 +60,33 @@ fn b4_hermite_reproduction() {
         }
         // best() agrees with the policy applied by hand.
         let best = set.best(SelectionPolicy::MinBendingJ).unwrap();
-        let min_j = set.iter().map(|s| s.bending_j).fold(f64::INFINITY, f64::min);
+        let min_j = set
+            .iter()
+            .map(|s| s.bending_j)
+            .fold(f64::INFINITY, f64::min);
         assert_eq!(best.bending_j, min_j);
     }
 
     let cases3: [Hermite3; 3] = [
-        (Vec3::new(0.0, 0.0, 0.0), Vec3::new(0.2, 1.0, 0.0), Vec3::new(1.0, 0.3, 0.2), Vec3::new(0.2, -1.0, 0.3)),
-        (Vec3::new(0.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.5), Vec3::new(0.0, 0.0, 1.0)),
+        (
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(0.2, 1.0, 0.0),
+            Vec3::new(1.0, 0.3, 0.2),
+            Vec3::new(0.2, -1.0, 0.3),
+        ),
+        (
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.5),
+            Vec3::new(0.0, 0.0, 1.0),
+        ),
         // Exactly antiparallel-ish sum: d0 + d1 nearly zero.
-        (Vec3::new(0.0, 0.0, 0.0), Vec3::new(1.0, 1e-9, 0.0), Vec3::new(1.0, 0.0, 0.0), Vec3::new(-1.0, 0.0, 1e-9)),
+        (
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(1.0, 1e-9, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(-1.0, 0.0, 1e-9),
+        ),
     ];
     for (p0, d0, p1, d1) in cases3 {
         let set = SpatialPhQuintic::hermite_c1(p0, d0, p1, d1).unwrap();
@@ -76,11 +109,9 @@ fn b5_inversion_roundtrip() {
         [Cx::new(1.0, 0.0), Cx::new(0.0, 1.0), Cx::new(-1.0, 0.0)],
     )
     .unwrap();
-    let cubic = PlanarPhCubic::from_preimage(
-        Vec2::new(0.0, 0.0),
-        [Cx::new(1.0, 0.0), Cx::new(1.0, 1.0)],
-    )
-    .unwrap();
+    let cubic =
+        PlanarPhCubic::from_preimage(Vec2::new(0.0, 0.0), [Cx::new(1.0, 0.0), Cx::new(1.0, 1.0)])
+            .unwrap();
     let spatial = SpatialPhQuintic::from_preimage(
         Vec3::new(0.0, 0.0, 0.0),
         [
@@ -103,7 +134,10 @@ fn b5_inversion_roundtrip() {
                 $c.param_at_arclength($c.total_arc_length() + 1.0),
                 Err(Error::ArclengthOutOfRange)
             ));
-            assert!(matches!($c.param_at_arclength(-0.5), Err(Error::ArclengthOutOfRange)));
+            assert!(matches!(
+                $c.param_at_arclength(-0.5),
+                Err(Error::ArclengthOutOfRange)
+            ));
         };
     }
     roundtrip!(planar);
@@ -128,7 +162,10 @@ fn b7_erf_and_spline_frames() {
         let t = i as f64 / 10.0;
         let f = c.erf(t);
         for a in 0..3 {
-            assert!(close(f[a].norm_sq().sqrt(), 1.0, 1e-12), "frame vector norm");
+            assert!(
+                close(f[a].norm_sq().sqrt(), 1.0, 1e-12),
+                "frame vector norm"
+            );
             for b in (a + 1)..3 {
                 assert!(close(f[a].dot(f[b]), 0.0, 1e-12), "frame orthogonality");
             }
@@ -212,11 +249,9 @@ fn b9_cubic_float() {
         assert!(s.residual.unwrap() > 1e-6);
     }
     // Compatible data (manufactured from a cubic) is recovered.
-    let src = PlanarPhCubic::from_preimage(
-        Vec2::new(0.0, 0.0),
-        [Cx::new(1.0, 0.0), Cx::new(1.0, 1.0)],
-    )
-    .unwrap();
+    let src =
+        PlanarPhCubic::from_preimage(Vec2::new(0.0, 0.0), [Cx::new(1.0, 0.0), Cx::new(1.0, 1.0)])
+            .unwrap();
     let set = PlanarPhCubic::hermite_c1(
         Vec2::new(0.0, 0.0),
         src.deriv(0.0),
@@ -294,7 +329,11 @@ fn curvature_matches_finite_difference() {
     let d1 = (c.point(t + h) - c.point(t - h)) / (2.0 * h);
     let d2 = (c.point(t + h) - c.point(t) * 2.0 + c.point(t - h)) / (h * h);
     let fd = d1.cross(d2) / d1.norm_sq().powf(1.5);
-    assert!(close(c.curvature(t), fd, 5e-4), "curvature {} vs fd {fd}", c.curvature(t));
+    assert!(
+        close(c.curvature(t), fd, 5e-4),
+        "curvature {} vs fd {fd}",
+        c.curvature(t)
+    );
     // Spatial torsion is finite on a genuinely 3-D curve.
     let s = SpatialPhQuintic::<f64>::from_preimage(
         Vec3::new(0.0, 0.0, 0.0),
@@ -342,7 +381,11 @@ fn spatial_reconstruction_contract() {
         Ok(found) => {
             // If a future solver generation does recover it, the
             // recovery must be accurate — that is also acceptable.
-            for (a, b) in found.control_points().iter().zip(foreign.control_points().iter()) {
+            for (a, b) in found
+                .control_points()
+                .iter()
+                .zip(foreign.control_points().iter())
+            {
                 assert!(v3_close(*a, *b, 1e-9));
             }
         }

@@ -28,7 +28,10 @@ impl<S: Field> Vec2<S> {
     }
     /// The zero vector.
     pub fn zero() -> Self {
-        Vec2 { x: S::zero(), y: S::zero() }
+        Vec2 {
+            x: S::zero(),
+            y: S::zero(),
+        }
     }
     /// Dot product.
     pub fn dot(self, o: Self) -> S {
@@ -47,29 +50,42 @@ impl<S: Field> Vec2<S> {
     /// Rotate 90° counterclockwise: (−y, x). The planar offset
     /// direction is `perp(deriv) / σ`.
     pub fn perp(self) -> Self {
-        Vec2 { x: -self.y, y: self.x }
+        Vec2 {
+            x: -self.y,
+            y: self.x,
+        }
     }
 }
 
 impl<S: Field> Add for Vec2<S> {
     type Output = Self;
-    fn add(self, o: Self) -> Self { Vec2::new(self.x + o.x, self.y + o.y) }
+    fn add(self, o: Self) -> Self {
+        Vec2::new(self.x + o.x, self.y + o.y)
+    }
 }
 impl<S: Field> Sub for Vec2<S> {
     type Output = Self;
-    fn sub(self, o: Self) -> Self { Vec2::new(self.x - o.x, self.y - o.y) }
+    fn sub(self, o: Self) -> Self {
+        Vec2::new(self.x - o.x, self.y - o.y)
+    }
 }
 impl<S: Field> Neg for Vec2<S> {
     type Output = Self;
-    fn neg(self) -> Self { Vec2::new(-self.x, -self.y) }
+    fn neg(self) -> Self {
+        Vec2::new(-self.x, -self.y)
+    }
 }
 impl<S: Field> Mul<S> for Vec2<S> {
     type Output = Self;
-    fn mul(self, s: S) -> Self { Vec2::new(self.x * s.clone(), self.y * s) }
+    fn mul(self, s: S) -> Self {
+        Vec2::new(self.x * s.clone(), self.y * s)
+    }
 }
 impl<S: Field> Div<S> for Vec2<S> {
     type Output = Self;
-    fn div(self, s: S) -> Self { Vec2::new(self.x / s.clone(), self.y / s) }
+    fn div(self, s: S) -> Self {
+        Vec2::new(self.x / s.clone(), self.y / s)
+    }
 }
 
 /// A 3-vector over scalar `S`.
@@ -91,7 +107,11 @@ impl<S: Field> Vec3<S> {
     }
     /// The zero vector.
     pub fn zero() -> Self {
-        Vec3 { x: S::zero(), y: S::zero(), z: S::zero() }
+        Vec3 {
+            x: S::zero(),
+            y: S::zero(),
+            z: S::zero(),
+        }
     }
     /// Dot product.
     pub fn dot(self, o: Self) -> S {
@@ -113,23 +133,33 @@ impl<S: Field> Vec3<S> {
 
 impl<S: Field> Add for Vec3<S> {
     type Output = Self;
-    fn add(self, o: Self) -> Self { Vec3::new(self.x + o.x, self.y + o.y, self.z + o.z) }
+    fn add(self, o: Self) -> Self {
+        Vec3::new(self.x + o.x, self.y + o.y, self.z + o.z)
+    }
 }
 impl<S: Field> Sub for Vec3<S> {
     type Output = Self;
-    fn sub(self, o: Self) -> Self { Vec3::new(self.x - o.x, self.y - o.y, self.z - o.z) }
+    fn sub(self, o: Self) -> Self {
+        Vec3::new(self.x - o.x, self.y - o.y, self.z - o.z)
+    }
 }
 impl<S: Field> Neg for Vec3<S> {
     type Output = Self;
-    fn neg(self) -> Self { Vec3::new(-self.x, -self.y, -self.z) }
+    fn neg(self) -> Self {
+        Vec3::new(-self.x, -self.y, -self.z)
+    }
 }
 impl<S: Field> Mul<S> for Vec3<S> {
     type Output = Self;
-    fn mul(self, s: S) -> Self { Vec3::new(self.x * s.clone(), self.y * s.clone(), self.z * s) }
+    fn mul(self, s: S) -> Self {
+        Vec3::new(self.x * s.clone(), self.y * s.clone(), self.z * s)
+    }
 }
 impl<S: Field> Div<S> for Vec3<S> {
     type Output = Self;
-    fn div(self, s: S) -> Self { Vec3::new(self.x / s.clone(), self.y / s.clone(), self.z / s) }
+    fn div(self, s: S) -> Self {
+        Vec3::new(self.x / s.clone(), self.y / s.clone(), self.z / s)
+    }
 }
 
 /// A complex number over scalar `S`. Planar PH pre-images live in
@@ -151,15 +181,24 @@ impl<S: Field> Cx<S> {
     }
     /// Zero.
     pub fn zero() -> Self {
-        Cx { re: S::zero(), im: S::zero() }
+        Cx {
+            re: S::zero(),
+            im: S::zero(),
+        }
     }
     /// One.
     pub fn one() -> Self {
-        Cx { re: S::one(), im: S::zero() }
+        Cx {
+            re: S::one(),
+            im: S::zero(),
+        }
     }
     /// Complex conjugate.
     pub fn conj(self) -> Self {
-        Cx { re: self.re, im: -self.im }
+        Cx {
+            re: self.re,
+            im: -self.im,
+        }
     }
     /// `|z|² = z·z̄` — exact over `Rational`; this is the planar σ
     /// integrand.
@@ -170,15 +209,21 @@ impl<S: Field> Cx<S> {
 
 impl<S: Field> Add for Cx<S> {
     type Output = Self;
-    fn add(self, o: Self) -> Self { Cx::new(self.re + o.re, self.im + o.im) }
+    fn add(self, o: Self) -> Self {
+        Cx::new(self.re + o.re, self.im + o.im)
+    }
 }
 impl<S: Field> Sub for Cx<S> {
     type Output = Self;
-    fn sub(self, o: Self) -> Self { Cx::new(self.re - o.re, self.im - o.im) }
+    fn sub(self, o: Self) -> Self {
+        Cx::new(self.re - o.re, self.im - o.im)
+    }
 }
 impl<S: Field> Neg for Cx<S> {
     type Output = Self;
-    fn neg(self) -> Self { Cx::new(-self.re, -self.im) }
+    fn neg(self) -> Self {
+        Cx::new(-self.re, -self.im)
+    }
 }
 impl<S: Field> Mul for Cx<S> {
     type Output = Self;
@@ -191,7 +236,9 @@ impl<S: Field> Mul for Cx<S> {
 }
 impl<S: Field> Mul<S> for Cx<S> {
     type Output = Self;
-    fn mul(self, s: S) -> Self { Cx::new(self.re * s.clone(), self.im * s) }
+    fn mul(self, s: S) -> Self {
+        Cx::new(self.re * s.clone(), self.im * s)
+    }
 }
 impl<S: Field> Div for Cx<S> {
     type Output = Self;
@@ -203,7 +250,9 @@ impl<S: Field> Div for Cx<S> {
 }
 impl<S: Field> Div<S> for Cx<S> {
     type Output = Self;
-    fn div(self, s: S) -> Self { Cx::new(self.re / s.clone(), self.im / s) }
+    fn div(self, s: S) -> Self {
+        Cx::new(self.re / s.clone(), self.im / s)
+    }
 }
 
 /// A quaternion over scalar `S`, stored scalar-first `(w, x, y, z)`.
@@ -229,27 +278,57 @@ impl<S: Field> Quat<S> {
     }
     /// Zero.
     pub fn zero() -> Self {
-        Quat { w: S::zero(), x: S::zero(), y: S::zero(), z: S::zero() }
+        Quat {
+            w: S::zero(),
+            x: S::zero(),
+            y: S::zero(),
+            z: S::zero(),
+        }
     }
     /// The identity quaternion.
     pub fn one() -> Self {
-        Quat { w: S::one(), x: S::zero(), y: S::zero(), z: S::zero() }
+        Quat {
+            w: S::one(),
+            x: S::zero(),
+            y: S::zero(),
+            z: S::zero(),
+        }
     }
     /// The pure quaternion `i`.
     pub fn i() -> Self {
-        Quat { w: S::zero(), x: S::one(), y: S::zero(), z: S::zero() }
+        Quat {
+            w: S::zero(),
+            x: S::one(),
+            y: S::zero(),
+            z: S::zero(),
+        }
     }
     /// The pure quaternion `j`.
     pub fn j() -> Self {
-        Quat { w: S::zero(), x: S::zero(), y: S::one(), z: S::zero() }
+        Quat {
+            w: S::zero(),
+            x: S::zero(),
+            y: S::one(),
+            z: S::zero(),
+        }
     }
     /// The pure quaternion `k`.
     pub fn k() -> Self {
-        Quat { w: S::zero(), x: S::zero(), y: S::zero(), z: S::one() }
+        Quat {
+            w: S::zero(),
+            x: S::zero(),
+            y: S::zero(),
+            z: S::one(),
+        }
     }
     /// A pure quaternion from a vector (scalar part zero).
     pub fn from_vec(v: Vec3<S>) -> Self {
-        Quat { w: S::zero(), x: v.x, y: v.y, z: v.z }
+        Quat {
+            w: S::zero(),
+            x: v.x,
+            y: v.y,
+            z: v.z,
+        }
     }
     /// The vector part.
     pub fn vec(self) -> Vec3<S> {
@@ -257,7 +336,12 @@ impl<S: Field> Quat<S> {
     }
     /// Conjugate `A*`.
     pub fn conj(self) -> Self {
-        Quat { w: self.w, x: -self.x, y: -self.y, z: -self.z }
+        Quat {
+            w: self.w,
+            x: -self.x,
+            y: -self.y,
+            z: -self.z,
+        }
     }
     /// `|A|² = A·A*` (a scalar). For a pre-image this *is* the speed
     /// polynomial's value: σ(ξ) = |A(ξ)|².
@@ -348,13 +432,23 @@ impl<S: Field> Mul for Quat<S> {
 impl<S: Field> Mul<S> for Quat<S> {
     type Output = Self;
     fn mul(self, s: S) -> Self {
-        Quat::new(self.w * s.clone(), self.x * s.clone(), self.y * s.clone(), self.z * s)
+        Quat::new(
+            self.w * s.clone(),
+            self.x * s.clone(),
+            self.y * s.clone(),
+            self.z * s,
+        )
     }
 }
 impl<S: Field> Div<S> for Quat<S> {
     type Output = Self;
     fn div(self, s: S) -> Self {
-        Quat::new(self.w / s.clone(), self.x / s.clone(), self.y / s.clone(), self.z / s)
+        Quat::new(
+            self.w / s.clone(),
+            self.x / s.clone(),
+            self.y / s.clone(),
+            self.z / s,
+        )
     }
 }
 

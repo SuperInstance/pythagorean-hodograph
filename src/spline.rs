@@ -44,13 +44,17 @@ impl<C: PhCurve> PhSpline<C> {
     /// internally.
     pub fn from_segments(segments: Vec<C>, weights: Vec<C::S>) -> Result<Self> {
         if segments.is_empty() || segments.len() != weights.len() {
-            return Err(Error::Numerical { what: "spline needs one weight per segment" });
+            return Err(Error::Numerical {
+                what: "spline needs one weight per segment",
+            });
         }
         let zero = C::S::zero();
         let mut wsum = zero.clone();
         for w in &weights {
             if *w <= zero.clone() {
-                return Err(Error::Numerical { what: "spline weights must be positive" });
+                return Err(Error::Numerical {
+                    what: "spline weights must be positive",
+                });
             }
             wsum = wsum + w.clone();
         }
@@ -66,12 +70,25 @@ impl<C: PhCurve> PhSpline<C> {
             breaks.push(acc.clone() / wsum.clone());
             cumlen.push(lacc.clone());
         }
-        Ok(PhSpline { segments, breaks, cumlen, total: lacc })
+        Ok(PhSpline {
+            segments,
+            breaks,
+            cumlen,
+            total: lacc,
+        })
     }
 
     /// The segments.
     pub fn segments(&self) -> &[C] {
         &self.segments
+    }
+
+    /// Cumulative arc lengths at the breaks (`cumlen[0] = 0`,
+    /// `cumlen[k]` = total length of segments `0..k`). Crate-internal:
+    /// the feedrate `FeedPath` implementation locates by arc length.
+    #[allow(dead_code)] // read only by the `feedrate` FeedPath impls
+    pub(crate) fn cumulative_lengths(&self) -> &[C::S] {
+        &self.cumlen
     }
 
     /// Locate the segment and local parameter for global `u`.
@@ -198,7 +215,9 @@ impl<C: PhCurve> PhSpline<C> {
 
 /// Chord-length weights for a point sequence.
 fn chord_weights<P: Clone, S: Float>(pts: &[P], dist: impl Fn(P, P) -> S) -> Vec<S> {
-    pts.windows(2).map(|w| dist(w[0].clone(), w[1].clone())).collect()
+    pts.windows(2)
+        .map(|w| dist(w[0].clone(), w[1].clone()))
+        .collect()
 }
 
 impl<S: Float> PhSpline<PlanarPhQuintic<S>> {
@@ -230,7 +249,8 @@ impl<S: Float> PhSpline<PlanarPhQuintic<S>> {
     /// ```
     pub fn catmull_rom_planar(points: &[Vec2<S>]) -> Result<Self> {
         let data = catmull_rom_data(points);
-        Self::hermite_planar(&data, SelectionPolicy::MinBendingJ)
+        // Splines use the default selection policy (spec §3.3).
+        Self::hermite_planar(&data, SelectionPolicy::default())
     }
 
     /// Planar PH spline from C¹ Hermite data, choosing each
@@ -250,7 +270,9 @@ impl<S: Float> PhSpline<PlanarPhQuintic<S>> {
     /// ```
     pub fn hermite_planar(data: &[(Vec2<S>, Vec2<S>)], policy: SelectionPolicy) -> Result<Self> {
         if data.len() < 2 {
-            return Err(Error::Numerical { what: "Hermite spline needs at least two data points" });
+            return Err(Error::Numerical {
+                what: "Hermite spline needs at least two data points",
+            });
         }
         let mut segments = Vec::with_capacity(data.len() - 1);
         for w in data.windows(2) {
@@ -284,7 +306,8 @@ impl<S: Float> PhSpline<SpatialPhQuintic<S>> {
     /// ```
     pub fn catmull_rom_spatial(points: &[Vec3<S>]) -> Result<Self> {
         let data = catmull_rom_data(points);
-        Self::hermite_spatial(&data, SelectionPolicy::MinBendingJ)
+        // Splines use the default selection policy (spec §3.3).
+        Self::hermite_spatial(&data, SelectionPolicy::default())
     }
 
     /// Spatial PH spline from C¹ Hermite data, choosing each
@@ -304,7 +327,9 @@ impl<S: Float> PhSpline<SpatialPhQuintic<S>> {
     /// ```
     pub fn hermite_spatial(data: &[(Vec3<S>, Vec3<S>)], policy: SelectionPolicy) -> Result<Self> {
         if data.len() < 2 {
-            return Err(Error::Numerical { what: "Hermite spline needs at least two data points" });
+            return Err(Error::Numerical {
+                what: "Hermite spline needs at least two data points",
+            });
         }
         let mut segments: Vec<SpatialPhQuintic<S>> = Vec::with_capacity(data.len() - 1);
         for w in data.windows(2) {
@@ -312,13 +337,25 @@ impl<S: Float> PhSpline<SpatialPhQuintic<S>> {
             let (p1, d1) = w[1].clone();
             segments.push(SpatialPhQuintic::hermite_c1_best(p0, d0, p1, d1, policy)?);
         }
-        // Frame continuity: flip a segment's pre-image iff it
-        // misaligns with the previous segment's end pre-image.
+        // Gauge alignment at C¹ joints (spec §6.2): with B = A₂^(k−1),
+        // C = A₀^(k) sharing a Hopf image, C = B·u for a unit u in
+        // span{1, i}. Compute u = B*·C / |B|², then replace segment k by
+        // gauge_rotated(cos φ, −sin φ) with φ = atan2(u.x, u.w), i.e.
+        // right-multiply by conj(u)/|u| so the new start is B. The ERF
+        // is continuous and every segment's geometry is unchanged.
         for k in 1..segments.len() {
-            let prev_end = segments[k - 1].preimage()[2].clone();
-            let this_start = segments[k].preimage()[0].clone();
-            if prev_end.dot(this_start) < S::zero() {
-                segments[k] = segments[k].with_sign_flipped_preimage();
+            let b = segments[k - 1].preimage()[2].clone();
+            let c = segments[k].preimage()[0].clone();
+            let bnorm = b.clone().norm_sq();
+            if bnorm.is_zero() {
+                continue;
+            }
+            let u = (b.clone().conj() * c) / bnorm;
+            let unorm = (u.w.clone() * u.w.clone() + u.x.clone() * u.x.clone()).sqrt();
+            if unorm > S::zero() {
+                let cos = u.w / unorm.clone();
+                let sin = -(u.x / unorm);
+                segments[k] = segments[k].gauge_rotated(cos, sin)?;
             }
         }
         let pts: Vec<Vec3<S>> = data.iter().map(|d| d.0.clone()).collect();
@@ -332,7 +369,10 @@ impl<S: Float> PhSpline<SpatialPhQuintic<S>> {
 /// chords.
 fn catmull_rom_data<P, S>(points: &[P]) -> Vec<(P, P)>
 where
-    P: Clone + core::ops::Sub<Output = P> + core::ops::Mul<S, Output = P> + core::ops::Div<S, Output = P>,
+    P: Clone
+        + core::ops::Sub<Output = P>
+        + core::ops::Mul<S, Output = P>
+        + core::ops::Div<S, Output = P>,
     S: Float,
 {
     let n = points.len();

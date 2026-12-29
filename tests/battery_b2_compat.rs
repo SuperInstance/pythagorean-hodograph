@@ -14,9 +14,24 @@ use pythagorean_hodograph::{PhCurve, SpatialPhQuintic, Vec3};
 // (t, point, derivative, speed) — incumbent 0.5.4's own outputs.
 const FIXTURE: [(f64, [f64; 3], [f64; 3], f64); 5] = [
     (0.0, [0.0, 0.0, 0.0], [0.2, 1.0, 0.0], 1.0198039),
-    (0.25, [0.1559847, 0.2628178, 0.0075965], [1.0157017, 1.0040039, 0.0616756], 1.4295027),
-    (0.5, [0.4738024, 0.4571468, 0.0372616], [1.4304296, 0.4763272, 0.1922487], 1.5198604),
-    (0.75, [0.8145429, 0.4764723, 0.1077602], [1.1728866, -0.3388770, 0.3631061], 1.2737136),
+    (
+        0.25,
+        [0.1559847, 0.2628178, 0.0075965],
+        [1.0157017, 1.0040039, 0.0616756],
+        1.4295027,
+    ),
+    (
+        0.5,
+        [0.4738024, 0.4571468, 0.0372616],
+        [1.4304296, 0.4763272, 0.1922487],
+        1.5198604,
+    ),
+    (
+        0.75,
+        [0.8145429, 0.4764723, 0.1077602],
+        [1.1728866, -0.3388770, 0.3631061],
+        1.2737136,
+    ),
     (1.0, [1.0, 0.3, 0.2], [0.2, -1.0, 0.3], 1.0630145),
 ];
 
@@ -48,13 +63,16 @@ fn b2_incumbent_curve_is_in_our_solution_set() {
             found = true;
         }
     }
-    assert!(found, "no branch of our SolutionSet matches the incumbent's curve");
+    assert!(
+        found,
+        "no branch of our SolutionSet matches the incumbent's curve"
+    );
 }
 
 #[cfg(feature = "compat")]
 mod compat_api {
-    use pythagorean_hodograph::compat::{Curve3, Frame, QuinticPHCurve, Spline};
     use glam::f32::Vec3;
+    use pythagorean_hodograph::compat::{Curve3, Frame, QuinticPHCurve, Spline};
 
     /// The compat layer serves the incumbent's call patterns
     /// (Spline::hermite with a private-constructor segment type) and

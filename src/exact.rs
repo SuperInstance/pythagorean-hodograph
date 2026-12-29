@@ -51,7 +51,9 @@ impl RatPoly {
         if c.is_zero() {
             Self::zero()
         } else {
-            RatPoly { coeffs: alloc::vec![c] }
+            RatPoly {
+                coeffs: alloc::vec![c],
+            }
         }
     }
 
@@ -76,7 +78,10 @@ impl RatPoly {
 
     /// Leading coefficient. Panics on the zero polynomial.
     pub fn leading(&self) -> Rational {
-        self.coeffs.last().expect("zero polynomial has no leading coefficient").clone()
+        self.coeffs
+            .last()
+            .expect("zero polynomial has no leading coefficient")
+            .clone()
     }
 
     /// This polynomial scaled to leading coefficient 1.
@@ -113,7 +118,11 @@ impl RatPoly {
 
     /// Largest coefficient bit-length (the exact-budget measure).
     pub fn max_coeff_bits(&self) -> u64 {
-        self.coeffs.iter().map(|c| c.coefficient_bits()).max().unwrap_or(0)
+        self.coeffs
+            .iter()
+            .map(|c| c.coefficient_bits())
+            .max()
+            .unwrap_or(0)
     }
 
     /// Division with remainder: `(quotient, remainder)` with
@@ -131,9 +140,9 @@ impl RatPoly {
             let k = rem.len() - 1 - dd;
             let factor = rem.last().unwrap().clone() / dlc.clone();
             quo[k] = factor.clone();
-            for j in 0..=dd {
+            for (j, dc) in d.coeffs.iter().enumerate() {
                 let idx = k + j;
-                rem[idx] = rem[idx].clone() - factor.clone() * d.coeffs[j].clone();
+                rem[idx] = rem[idx].clone() - factor.clone() * dc.clone();
             }
             while rem.last().map(|c| c.is_zero()) == Some(true) {
                 rem.pop();
@@ -228,55 +237,140 @@ fn yun_squarefree(f: &RatPoly) -> Vec<RatPoly> {
     out
 }
 
-/// Decide whether `p` is the square of a polynomial over ℚ, and if
-/// so return a square root.
-///
-/// The test is Yun's: `p` is a square iff in its squarefree
-/// decomposition every odd-multiplicity part is constant, and its
-/// leading coefficient is a square in ℚ. No factoring is performed
-/// (the mcode consult's tractability point).
-pub fn poly_sqrt(p: &RatPoly) -> Option<RatPoly> {
-    if p.is_zero() {
-        return Some(RatPoly::zero());
-    }
-    if p.max_coeff_bits() > 8192 {
-        return None; // budget guard: refuse rather than explode (see crate docs)
-    }
-    let lc_root = p.leading().sqrt_exact()?;
-    let monic = p.monic();
-    let parts = yun_squarefree(&monic);
-    let mut root = RatPoly::constant(Rational::one());
-    for (idx, a) in parts.iter().enumerate() {
-        let mult = idx + 1;
-        if mult % 2 == 1 {
-            if a.degree().unwrap_or(0) != 0 {
-                return None; // odd-multiplicity nonconstant part: not a square
-            }
-        } else {
-            let mut term = RatPoly::constant(Rational::one());
-            for _ in 0..mult / 2 {
-                term = term * a.clone();
-            }
-            root = root * term;
-        }
-    }
-    // root^2 == monic by construction of the decomposition; scale.
-    Some(RatPoly::new(root.coeffs.iter().map(|c| c.clone() * lc_root.clone()).collect()))
+/// Limits on exact computation (spec §7.4). Exceeding one is
+/// [`Error::BudgetExceeded`] — never a verdict.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExactBudget {
+    /// Largest coefficient bit length (numerator or denominator) of
+    /// `‖r′‖²` in the power basis that verification will process.
+    pub max_coeff_bits: u64,
 }
 
-/// The verdict of a PH verification.
+impl Default for ExactBudget {
+    /// `max_coeff_bits = 8192` (0.1's constant, now an error instead of
+    /// a false `NotPh`).
+    fn default() -> Self {
+        ExactBudget {
+            max_coeff_bits: 8192,
+        }
+    }
+}
+
+/// Decide whether `p` is the square of a polynomial over ℚ, and if so
+/// return a square root (Yun's squarefree test; leading coefficient a
+/// square in ℚ). Budget exceeded is an error, not `None` (0.1 returned
+/// `None`, i.e. "not a square", for large inputs — a false verdict).
+pub fn poly_sqrt(p: &RatPoly, budget: ExactBudget) -> Result<Option<RatPoly>> {
+    if p.max_coeff_bits() > budget.max_coeff_bits {
+        return Err(Error::BudgetExceeded {
+            what: "polynomial coefficients exceed max_coeff_bits",
+        });
+    }
+    if p.is_zero() {
+        return Ok(Some(RatPoly::zero()));
+    }
+    let deg = p.degree().unwrap();
+    if deg % 2 != 0 {
+        return Ok(None);
+    }
+    let lc = p.leading();
+    let Some(root_lc) = lc.sqrt_exact() else {
+        return Ok(None);
+    };
+    let m = p.monic();
+    let factors = yun_squarefree(&m);
+    let mut root = RatPoly::constant(Rational::one());
+    for (i, a) in factors.iter().enumerate() {
+        let mult = i + 1;
+        if a.degree().unwrap_or(0) == 0 {
+            continue;
+        }
+        if mult % 2 == 1 {
+            return Ok(None);
+        }
+        for _ in 0..(mult / 2) {
+            root = root * a.clone();
+        }
+    }
+    root = root * RatPoly::constant(root_lc);
+    if root.clone() * root.clone() != *p {
+        return Ok(None);
+    }
+    Ok(Some(root))
+}
+
+/// Decide whether `p` is the square of a **real** polynomial, and if so
+/// return `(scale, s)` with `p = scale·s²`, `scale > 0` rational and
+/// `s ∈ ℚ[t]` (spec §7.4). A rational polynomial is a real square iff
+/// its leading coefficient is positive and its monic part is a square
+/// in ℚ[t] (the monic square root of a monic rational polynomial has
+/// rational coefficients). Normalisation: if `lc(p)` is a square `q²`
+/// in ℚ then `scale = 1` and `s = q·m` with `m` the monic root; else
+/// `scale = lc(p)` and `s = m` (monic). The zero polynomial returns
+/// `Some((1, 0))`.
+pub fn poly_sqrt_real(p: &RatPoly, budget: ExactBudget) -> Result<Option<(Rational, RatPoly)>> {
+    if p.max_coeff_bits() > budget.max_coeff_bits {
+        return Err(Error::BudgetExceeded {
+            what: "polynomial coefficients exceed max_coeff_bits",
+        });
+    }
+    if p.is_zero() {
+        return Ok(Some((Rational::one(), RatPoly::zero())));
+    }
+    let lc = p.leading();
+    if lc < Rational::zero() {
+        return Ok(None);
+    }
+    if lc.sqrt_exact().is_some() {
+        // Leading coefficient is a rational square: scale 1.
+        return Ok(match poly_sqrt(p, budget)? {
+            Some(s) => Some((Rational::one(), s)),
+            None => None,
+        });
+    }
+    // Otherwise scale = lc and the monic part must be a rational square.
+    let m = p.monic();
+    Ok(match poly_sqrt(&m, budget)? {
+        Some(s) => Some((lc, s)),
+        None => None,
+    })
+}
+
+/// The verdict of a PH verification (0.2, spec §7.4).
+///
+/// PH means `‖r′(t)‖² = σ(t)²` for a **real** polynomial σ. For
+/// rational control points that is equivalent to
+/// `‖r′‖² = scale · sigma²` with `scale ∈ ℚ, scale > 0` and
+/// `sigma ∈ ℚ[t]`; the true speed polynomial is `√scale · sigma` (up
+/// to sign). 0.1 demanded `scale` be a square in ℚ and so returned
+/// `NotPh` for PH curves such as the segment (0,0)→(1,1).
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum PhVerdict {
-    /// The curve is PH, and this is its speed polynomial σ in the
-    /// power basis. The certificate is checkable: `σ² = ‖r′‖²`
-    /// exactly. (The test battery re-checks it rather than trusting
-    /// this module.)
+    /// The curve is PH: `‖r′‖² = scale · sigma²` exactly, normalised
+    /// as in [`poly_sqrt_real`]. The certificate is checkable without
+    /// trusting this crate: recompute `‖r′‖²` and compare.
     Ph {
-        /// The speed polynomial σ (power basis).
+        /// Positive rational factor; `1` iff the curve has a rational
+        /// speed polynomial (and hence rational arc length).
+        scale: Rational,
+        /// `sigma ∈ ℚ[t]`, power basis.
         sigma: RatPoly,
     },
-    /// The curve is not PH: `‖r′‖²` is not a polynomial square.
+    /// The curve is not PH: `‖r′‖²` is not the square of a real
+    /// polynomial.
     NotPh,
+}
+
+impl PhVerdict {
+    /// True iff PH with `scale == 1`: σ itself is rational, so arc
+    /// length is rational at rational parameters.
+    pub fn rational_speed(&self) -> bool {
+        match self {
+            PhVerdict::Ph { scale, .. } => *scale == Rational::one(),
+            PhVerdict::NotPh => false,
+        }
+    }
 }
 
 /// Convert Bernstein coefficients (degree n) to a power-basis
@@ -302,7 +396,7 @@ fn bernstein_to_power(coeffs: &[Rational]) -> RatPoly {
 
 /// Shared verification core: `components` are the hodograph's
 /// Bernstein coefficients, one vector per spatial component.
-fn verify_ph_core(components: &[Vec<Rational>]) -> Result<PhVerdict> {
+fn verify_ph_core(components: &[Vec<Rational>], budget: ExactBudget) -> Result<PhVerdict> {
     let mut p = RatPoly::zero();
     for comp in components {
         let poly = bernstein_to_power(comp);
@@ -311,8 +405,8 @@ fn verify_ph_core(components: &[Vec<Rational>]) -> Result<PhVerdict> {
     if p.is_zero() {
         return Err(Error::ZeroPreimage);
     }
-    match poly_sqrt(&p) {
-        Some(sigma) => Ok(PhVerdict::Ph { sigma }),
+    match poly_sqrt_real(&p, budget)? {
+        Some((scale, sigma)) => Ok(PhVerdict::Ph { scale, sigma }),
         None => Ok(PhVerdict::NotPh),
     }
 }
@@ -345,19 +439,31 @@ fn hodograph_components<const D: usize>(ctrl: &[[Rational; D]]) -> Vec<Vec<Ratio
 /// let w = [Cx::new(r(1, 1), r(0, 1)), Cx::new(r(0, 1), r(1, 1)), Cx::new(r(-1, 1), r(0, 1))];
 /// let c = PlanarPhQuintic::<Rational>::from_preimage(Vec2::new(r(0, 1), r(0, 1)), w).unwrap();
 /// match verify_ph_planar(&c.control_points()).unwrap() {
-///     PhVerdict::Ph { sigma } => {
+///     PhVerdict::Ph { sigma, .. } => {
 ///         // σ Bernstein coeffs for this data are [1, 0, 1/3, 0, 1] (battery B1).
 ///         assert_eq!(sigma.coeffs().len(), 5);
 ///     }
-///     PhVerdict::NotPh => panic!("constructed PH curve must verify"),
+///     _ => panic!("constructed PH curve must verify"),
 /// }
 /// ```
 pub fn verify_ph_planar(ctrl: &[Vec2<Rational>]) -> Result<PhVerdict> {
     if ctrl.len() != 4 && ctrl.len() != 6 {
-        return Err(Error::Unsupported { what: "verify_ph_planar takes cubic or quintic control points" });
+        return Err(Error::Unsupported {
+            what: "verify_ph_planar takes cubic or quintic control points",
+        });
+    }
+    verify_ph_planar_with(ctrl, ExactBudget::default())
+}
+
+/// [`verify_ph_planar`] with an explicit budget.
+pub fn verify_ph_planar_with(ctrl: &[Vec2<Rational>], budget: ExactBudget) -> Result<PhVerdict> {
+    if ctrl.len() != 4 && ctrl.len() != 6 {
+        return Err(Error::Unsupported {
+            what: "verify_ph_planar takes cubic or quintic control points",
+        });
     }
     let pts: Vec<[Rational; 2]> = ctrl.iter().map(|p| [p.x.clone(), p.y.clone()]).collect();
-    verify_ph_core(&hodograph_components(&pts))
+    verify_ph_core(&hodograph_components(&pts), budget)
 }
 
 /// Verify a spatial Bézier curve (degree 3 or 5, control points
@@ -365,11 +471,25 @@ pub fn verify_ph_planar(ctrl: &[Vec2<Rational>]) -> Result<PhVerdict> {
 /// spatial pre-image *reconstruction* is the 0.3 release's subject.
 pub fn verify_ph_spatial(ctrl: &[Vec3<Rational>]) -> Result<PhVerdict> {
     if ctrl.len() != 4 && ctrl.len() != 6 {
-        return Err(Error::Unsupported { what: "verify_ph_spatial takes cubic or quintic control points" });
+        return Err(Error::Unsupported {
+            what: "verify_ph_spatial takes cubic or quintic control points",
+        });
     }
-    let pts: Vec<[Rational; 3]> =
-        ctrl.iter().map(|p| [p.x.clone(), p.y.clone(), p.z.clone()]).collect();
-    verify_ph_core(&hodograph_components(&pts))
+    verify_ph_spatial_with(ctrl, ExactBudget::default())
+}
+
+/// [`verify_ph_spatial`] with an explicit budget.
+pub fn verify_ph_spatial_with(ctrl: &[Vec3<Rational>], budget: ExactBudget) -> Result<PhVerdict> {
+    if ctrl.len() != 4 && ctrl.len() != 6 {
+        return Err(Error::Unsupported {
+            what: "verify_ph_spatial takes cubic or quintic control points",
+        });
+    }
+    let pts: Vec<[Rational; 3]> = ctrl
+        .iter()
+        .map(|p| [p.x.clone(), p.y.clone(), p.z.clone()])
+        .collect();
+    verify_ph_core(&hodograph_components(&pts), budget)
 }
 
 /// Exact square root in ℚ(i): returns `u + iv` with `(u+iv)² = z`,
@@ -421,18 +541,32 @@ where
 impl PlanarPhQuintic<Rational> {
     /// Reconstruct a planar PH quintic from rational Bézier control
     /// points, exactly. Succeeds iff the hodograph factors as `w²`
-    /// in ℚ(i)\[ξ\] — decided exactly, no tolerance. This is both a
-    /// conversion and a planar identification test with a
-    /// constructive certificate.
+    /// in ℚ(i)\[ξ\] — decided exactly, no tolerance.
+    ///
+    /// Errors (0.2, spec §7.5): [`Error::NotPh`] iff
+    /// [`verify_ph_planar`] says `NotPh`; [`Error::NoPreimage`]
+    /// when the curve is PH but no pre-image exists in ℚ(i)\[ξ\]
+    /// (e.g. `scale` not a square, or a non-primitive PH quintic
+    /// `r′ = h·w²` with `h` a non-constant real factor).
     pub fn from_control_points_exact(ctrl: &[Vec2<Rational>; 6]) -> Result<Self> {
+        // Spec §7.5: decide PH-ness first; NotPh is distinct from a PH
+        // curve that merely has no pre-image in ℚ(i)[ξ] (NoPreimage).
+        match verify_ph_planar(&ctrl[..])? {
+            PhVerdict::NotPh => {
+                return Err(Error::NotPh {
+                    detail: "control points are not a PH curve",
+                })
+            }
+            PhVerdict::Ph { .. } => {}
+        }
         let five = Rational::from_i64(5);
         let mut h: [Cx<Rational>; 5] = core::array::from_fn(|_| Cx::zero());
         for i in 0..5 {
             let d = (ctrl[i + 1].clone() - ctrl[i].clone()) * five.clone();
             h[i] = Cx::new(d.x, d.y);
         }
-        let w0 = cx_sqrt_exact(h[0].clone()).ok_or(Error::NotPh { detail: "h0 is not a square in Q(i)" })?;
-        let w2p = cx_sqrt_exact(h[4].clone()).ok_or(Error::NotPh { detail: "h4 is not a square in Q(i)" })?;
+        let w0 = cx_sqrt_exact(h[0].clone()).ok_or(Error::NoPreimage)?;
+        let w2p = cx_sqrt_exact(h[4].clone()).ok_or(Error::NoPreimage)?;
         for w2sign in [Rational::one(), -Rational::one()] {
             let w2 = w2p.clone() * w2sign;
             let w1 = if !w0.clone().norm_sq().is_zero() {
@@ -440,14 +574,13 @@ impl PlanarPhQuintic<Rational> {
             } else if !w2.clone().norm_sq().is_zero() {
                 h[3].clone() / w2.clone()
             } else {
-                cx_sqrt_exact(h[2].clone() * Rational::from_ratio(3, 2))
-                    .ok_or(Error::NotPh { detail: "h2 is not a square in Q(i)" })?
+                cx_sqrt_exact(h[2].clone() * Rational::from_ratio(3, 2)).ok_or(Error::NoPreimage)?
             };
             if hodograph_matches_exact(&[w0.clone(), w1.clone(), w2.clone()], &h) {
                 return Self::from_preimage(ctrl[0].clone(), [w0, w1, w2]);
             }
         }
-        Err(Error::NotPh { detail: "hodograph does not factor as w^2 over Q(i)" })
+        Err(Error::NoPreimage)
     }
 }
 
@@ -456,21 +589,29 @@ impl PlanarPhCubic<Rational> {
     /// exactly (the cubic analogue of
     /// [`PlanarPhQuintic::from_control_points_exact`]).
     pub fn from_control_points_exact(ctrl: &[Vec2<Rational>; 4]) -> Result<Self> {
+        match verify_ph_planar(&ctrl[..])? {
+            PhVerdict::NotPh => {
+                return Err(Error::NotPh {
+                    detail: "control points are not a PH curve",
+                })
+            }
+            PhVerdict::Ph { .. } => {}
+        }
         let three = Rational::from_i64(3);
         let mut h: [Cx<Rational>; 3] = core::array::from_fn(|_| Cx::zero());
         for i in 0..3 {
             let d = (ctrl[i + 1].clone() - ctrl[i].clone()) * three.clone();
             h[i] = Cx::new(d.x, d.y);
         }
-        let w0 = cx_sqrt_exact(h[0].clone()).ok_or(Error::NotPh { detail: "h0 is not a square in Q(i)" })?;
-        let w1p = cx_sqrt_exact(h[2].clone()).ok_or(Error::NotPh { detail: "h2 is not a square in Q(i)" })?;
+        let w0 = cx_sqrt_exact(h[0].clone()).ok_or(Error::NoPreimage)?;
+        let w1p = cx_sqrt_exact(h[2].clone()).ok_or(Error::NoPreimage)?;
         for w1sign in [Rational::one(), -Rational::one()] {
             let w1 = w1p.clone() * w1sign;
             if w0.clone() * w1.clone() == h[1] {
                 return Self::from_preimage(ctrl[0].clone(), [w0.clone(), w1]);
             }
         }
-        Err(Error::NotPh { detail: "cubic hodograph does not factor as w^2 over Q(i)" })
+        Err(Error::NoPreimage)
     }
 }
 
@@ -483,8 +624,8 @@ fn hodograph_matches_exact(w: &[Cx<Rational>; 3], h: &[Cx<Rational>; 5]) -> bool
         for i in 0..3 {
             for j in 0..3 {
                 if i + j == k {
-                    let weight = Rational::from_i64(binom2[i] * binom2[j])
-                        / Rational::from_i64(binom4[k]);
+                    let weight =
+                        Rational::from_i64(binom2[i] * binom2[j]) / Rational::from_i64(binom4[k]);
                     acc = acc + w[i].clone() * w[j].clone() * weight;
                 }
             }
