@@ -34,7 +34,7 @@
 //!
 //! - **Certified exactness.** With the `exact` feature, PH-ness of
 //!   rational Bézier data is *decided* (Yun squarefree test, module
-//!   [`exact`]), arc length is an exact rational, and float results
+//!   `exact`), arc length is an exact rational, and float results
 //!   come with exact bracket certificates.
 //! - **All branches, returned.** Hermite solvers have a four-fold
 //!   branch family. The incumbent picks one by a 25-point Riemann
@@ -42,7 +42,7 @@
 //!   [`SpatialPhQuintic::hermite_c1`] return the whole
 //!   [`SolutionSet`] with the metadata to choose knowingly.
 //! - **Generic scalars.** `f32`, `f64`, and (with `exact`)
-//!   [`Rational`] behind a three-level trait hierarchy — see
+//!   `Rational` behind a three-level trait hierarchy — see
 //!   [`Field`], [`Real`], [`Float`]. Operations that would need an
 //!   irrational result over ℚ *fail to compile* in exact paths.
 //! - **Planar and spatial**, cubics and quintics, splines, frames,
@@ -73,16 +73,16 @@
 //!   repository — it is the decision tree and recipe book, written
 //!   for agents and humans alike — and the programs in `examples/`.
 //! - **You are exploring**: read [`planar`] then [`spatial`], then
-//!   [`exact`] for the certification story.
+//!   `exact` for the certification story.
 //! - **You are migrating from `pythagorean-hodographs`**: the
-//!   `compat` feature mirrors its API (module [`compat`]).
+//!   `compat` feature mirrors its API (module `compat`).
 //!
 //! ## Feature flags
 //!
 //! - `std` (default): the usual. The crate is `no_std`-capable
 //!   without it (splines and the exact backend need `alloc`).
 //! - `libm`: float square roots in `no_std` builds.
-//! - `exact`: the [`Rational`] scalar and the [`exact`] module
+//! - `exact`: the `Rational` scalar and the `exact` module
 //!   (verification, exact reconstruction, bracket certificates).
 //! - `compat`: the incumbent-compatible API + glam interop.
 //! - `serde`: serde implementations for the core types.

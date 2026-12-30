@@ -436,9 +436,9 @@ impl<C: PhCurve, const N: usize> SolutionSet<C, N> {
                 None => champion = Some(cand),
                 Some(ch) => {
                     let car = ch.abs_rotation.expect("champion has abs_rotation");
-                    if ar < car - 1e-12 {
-                        champion = Some(cand);
-                    } else if (ar - car).abs() <= 1e-12 && cand.bending_j < ch.bending_j {
+                    if ar < car - 1e-12
+                        || ((ar - car).abs() <= 1e-12 && cand.bending_j < ch.bending_j)
+                    {
                         champion = Some(cand);
                     }
                 }

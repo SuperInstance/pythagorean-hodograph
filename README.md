@@ -2,13 +2,14 @@
 
 Pythagorean-hodograph curves with **certified exactness**: planar and
 spatial PH curves from public pre-images, all Hermite branches
-returned, exact arc length over the rationals, and a PH verifier
-that *decides* — over ℚ, no tolerances — whether a Bézier curve is
-PH at all.
+returned, exact arc length over the rationals, exact planar
+offsets, and a PH verifier that *decides* — over ℚ, no tolerances —
+whether a cubic or quintic Bézier curve is PH at all.
 
 ```toml
 [dependencies]
-pythagorean-hodograph = "0.1"
+pythagorean-hodograph = "0.2"                                        # f32/f64
+# pythagorean-hodograph = { version = "0.2", features = ["exact"] }  # exact rationals
 ```
 
 ## What is a PH curve?
@@ -62,6 +63,9 @@ crate is the workbench version of the same mathematics:
   rational Bézier data by Yun's squarefree test and returns σ as a
   checkable certificate; float arc-length inversions can be
   certified after the fact by exact rational brackets.
+- **Exact planar offsets** (0.2). `offset(d)` returns the planar
+  offset as an exact rational Bézier curve (`RationalBezier2`):
+  field operations only, exact over `Rational`.
 - **A three-level scalar hierarchy.** `Field` ⊂ `Real` ⊂ `Float`.
   `Rational` implements the first two only, so code paths that
   would need an irrational operation *fail to compile* over ℚ
@@ -74,6 +78,21 @@ crate is the workbench version of the same mathematics:
   `compat` module docs).
 - **Zero required dependencies**, `no_std`-capable, own vector and
   quaternion types (glam lives at the boundary, behind `compat`).
+
+## Feature flags
+
+| feature | what it adds |
+|---|---|
+| `std` (default) | the usual; the crate is `no_std`-capable without it (splines and the exact backend need `alloc`) |
+| `exact` | the `Rational` scalar and the `exact` module: PH verification over ℚ, exact planar reconstruction, exact arc length and exact rational Bézier offsets |
+| `feedrate` | feedrate planning and real-time interpolation (needs `std` or `libm` for the square root) |
+| `libm` | float square roots in `no_std` builds |
+| `compat` | the incumbent-compatible API and glam 0.24 interop |
+| `glam-034` | glam 0.34 conversions (needs Rust 1.85) |
+| `mint` | mint 0.5 conversions (version-independent interop) |
+| `serde` | serde for the core types (`Rational` serialises as the string `"n/d"`) |
+
+No feature is required: the crate has **no required dependencies**.
 
 ## A taste
 
@@ -92,23 +111,36 @@ let t = curve.param_at_arclength(0.2).unwrap();
 assert!((curve.arc_length(t) - 0.2).abs() < 1e-9);
 ```
 
-The `examples/` directory has five narrated programmes:
+The `examples/` directory has six narrated programmes:
 `planar_branches` (what a SolutionSet is), `hermite_toolpath`
 (spatial spline + stations), `arclength_inversion`,
-`certify_curve` (the exact verifier), and `march_route` (pacing a
-column along a route).
+`certify_curve` (the exact verifier), `march_route` (pacing a
+column along a route), and `cold_agent_task` (a cold-agent
+walk-through).
 
 **Reading this crate as an agent?** Start with `AGENTS.md` — the
 decision tree, failure-mode table and copyable recipes — and
-`docs/READING-ORDER.md`.
+`docs/READING-ORDER.md` (both in the GitHub repository; the
+published package carries `AGENTS.md` but not the `docs/` tree).
 
-## Honest limits (v0.1)
+## Honest limits (v0.2)
 
 - Hermite solves are float-only. Over ℚ you construct from
-  pre-images, verify, and reconstruct planar curves exactly; exact
-  planar Hermite *construction* is v0.2 (it exists only when the
-  end derivatives are squares in ℚ(i), which the exact
-  reconstruction already detects).
+  pre-images, verify, and reconstruct planar curves exactly
+  (`from_control_points_exact`). That reconstruction needs the
+  *hodograph* to be a square in ℚ(i): it refuses with
+  `NoPreimage` when the leading hodograph coefficient is not an
+  exact square in ℚ(i) — for instance a cubic scaled by `1/2`, whose
+  leading coefficient is `1/2`. Such a curve is still PH with a
+  rational speed, and its arc length and its planar offset are
+  rational all the same; `exact::has_rational_preimage` asks the
+  reconstruction's question without running into the refusal.
+- The exact verifier covers **cubic and quintic** control points.
+  Any other degree is `Error::Unsupported` — not a verdict.
+- Planar offsets are exact rational Bézier curves
+  (`RationalBezier2`), but `RationalBezier2::point` panics where
+  the weight function vanishes (a cusp, where σ = 0); check
+  `weight_at` first.
 - Branch selection defaults to the exact functional J = ∫|r″|².
   The classical bending energy ∫κ²ds is transcendental over ℚ and
   cannot be compared exactly; it is computed by (budget-capped)
@@ -119,16 +151,21 @@ decision tree, failure-mode table and copyable recipes — and
   it roundtrips this crate's own Hermite output and answers
   `NotPh` — never a wrong curve — for foreign-gauge input. Full
   identification is the 0.3 release.
-- No offsets yet (v0.2), no rational PH curves yet (v0.4, feature
-  `rational` — the roadmap below).
+- No rational PH curves yet (v0.4, feature `rational` — the roadmap
+  below).
 
 ## Roadmap
 
-- **v0.2** — planar offsets (rational Bézier), `RationalBezier`
-  as the offset sibling type; coefficient Jacobians (analytic
-  gradients of frame/curvature/torsion w.r.t. pre-image
-  coefficients — the PHODCOS result) behind a `grad` feature;
-  exact planar Hermite construction; RPH identification groundwork.
+- **v0.2** (shipped) — planar offsets (rational Bézier) with
+  `RationalBezier2` as the offset sibling type; the exact rational
+  backend and the exact planar reconstruction from control points
+  (`from_control_points_exact`, with the
+  `has_rational_preimage` predicate); feedrate planning and
+  real-time interpolation (feature `feedrate`). Still open from
+  this list: coefficient Jacobians (analytic gradients of
+  frame/curvature/torsion w.r.t. pre-image coefficients — the
+  PHODCOS result) behind a `grad` feature; exact planar Hermite
+  *construction* over ℚ; RPH identification groundwork.
 - **v0.3** — identification: decide PH-ness of float data with
   certificates (Farouki–Giannelli–Sestini; characterisations after
   Hormann–Romani–Viscardi 2024, CAGD 108:102256), including the
@@ -136,24 +173,26 @@ decision tree, failure-mode table and copyable recipes — and
 - **v0.4** — the rational-PH track (feature `rational`): rational
   pre-images and framing motions — closed C∞ loops with exact
   frames, which polynomial PH cannot express.
-- **v1.0** — CNC feedrate planning (the PHI three-phase core),
-  with per-drive-axis kinematic limits in the API from the first
-  draft of that surface.
+- **v1.0** — the full CNC feedrate planning surface (the PHI
+  three-phase core), with per-drive-axis kinematic limits in the API
+  from the first draft of that surface. The `feedrate` feature of
+  v0.2 is the first cut of it.
 
 **First external consumer:** the Gettysburg simulation's march
 pacing — units move along routes at paced speeds, which is
 arc-length inversion as a hot loop. `examples/march_route.rs` is
-the pattern; it dogfoods v0.1's spline + inversion path.
+the pattern; it dogfoods v0.2's spline + inversion path.
 
 ## Development
 
-- `docs/PREREG.md` — the pre-registered test battery: every claim
-  above names the test that would falsify it, registered before
-  the implementation existed.
+- `docs/PREREG.md` (GitHub repository) — the pre-registered test
+  battery: every claim above names the test that would falsify it,
+  registered before the implementation existed.
 - `DECISIONS.md` — the design decisions, including two places the
   build corrected the design (D2: bending-energy selection; D8:
   the spatial gauge caveat).
-- The battery: `cargo test --all-features` (36 tests, seconds).
+- The battery: `cargo test --all-features` — the whole battery
+  runs in seconds.
   Build matrix includes `no_std` configurations and
   clippy/rustdoc with warnings denied.
 

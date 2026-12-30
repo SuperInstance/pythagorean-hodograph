@@ -1,0 +1,3005 @@
+diff -ru '--exclude=target' '--exclude=Cargo.lock' '--exclude=change.diff' /home/caseydigennaro/fleet-handoff/work/specs/pythagorean-hodograph-0.2/skeleton/src/bern.rs /tmp/ph-0.2-fix/src/bern.rs
+--- /home/caseydigennaro/fleet-handoff/work/specs/pythagorean-hodograph-0.2/skeleton/src/bern.rs	2026-12-28 17:05:57.000000000 -0900
++++ /tmp/ph-0.2-fix/src/bern.rs	2026-12-29 01:15:44.884957729 -0900
+@@ -94,8 +94,20 @@
+     /// real parts). Output capacity may differ.
+     pub fn map<V: Clone, const CO: usize>(&self, f: impl Fn(T) -> V) -> Bern<V, CO> {
+         assert!(self.len <= CO, "map exceeds output capacity");
+-        let vals: alloc::vec::Vec<V> = self.coeffs().iter().map(|c| f(c.clone())).collect();
+-        Bern::from_coeffs(&vals)
++        // Fixed-capacity, in place (spec §4.2): no allocation. Unused
++        // slots mirror `from_coeffs` (a clone of the first coefficient).
++        let first = f(self.coeffs[0].clone());
++        let coeffs = core::array::from_fn(|i| {
++            if i < self.len {
++                f(self.coeffs[i].clone())
++            } else {
++                first.clone()
++            }
++        });
++        Bern {
++            coeffs,
++            len: self.len,
++        }
+     }
+ }
+ 
+@@ -135,10 +147,12 @@
+             return Bern::from_coeffs(&[z]);
+         }
+         let n = S::from_i64(self.degree() as i64);
+-        let vals: alloc::vec::Vec<T> = (0..self.len - 1)
+-            .map(|i| (self.coeffs[i + 1].clone() - self.coeffs[i].clone()) * n.clone())
+-            .collect();
+-        Bern::from_coeffs(&vals)
++        let len = self.len - 1;
++        // Fixed-capacity, in place (spec §4.2): no allocation.
++        let diff = |i: usize| (self.coeffs[i + 1].clone() - self.coeffs[i].clone()) * n.clone();
++        let first = diff(0);
++        let coeffs = core::array::from_fn(|i| if i < len { diff(i) } else { first.clone() });
++        Bern { coeffs, len }
+     }
+ 
+     /// The integral curve starting at `start`:
+@@ -152,14 +166,23 @@
+     {
+         assert!(self.len < CO, "integral exceeds output capacity");
+         let n1 = S::from_i64(self.len as i64); // degree + 1
+-        let mut vals: alloc::vec::Vec<T> = alloc::vec::Vec::with_capacity(self.len + 1);
+-        let mut acc = start.clone() - start.clone(); // zero of the coefficient type
+-        vals.push(start.clone());
+-        for k in 1..=self.len {
+-            acc = acc + self.coeffs[k - 1].clone();
+-            vals.push(start.clone() + acc.clone() / n1.clone());
+-        }
+-        Bern::from_coeffs(&vals)
++        let len = self.len + 1;
++        // Fixed-capacity, in place (spec §4.2): no allocation.
++        // Coefficient k >= 1 is start + (sum_{j<k} p_j) / n1; the
++        // partial sum is recomputed per coefficient (degree <= 8).
++        let coeff = |k: usize| -> T {
++            if k == 0 {
++                return start.clone();
++            }
++            let mut acc = start.clone() - start.clone(); // zero of the coefficient type
++            for j in 0..k {
++                acc = acc + self.coeffs[j].clone();
++            }
++            start.clone() + acc / n1.clone()
++        };
++        let first = start.clone();
++        let coeffs = core::array::from_fn(|i| if i < len { coeff(i) } else { first.clone() });
++        Bern { coeffs, len }
+     }
+ }
+ 
+@@ -216,8 +239,9 @@
+     let n = b.degree();
+     let deg = m + n;
+     assert!(deg < CO, "bilinear product exceeds output capacity");
+-    let mut out: alloc::vec::Vec<V> = alloc::vec::Vec::with_capacity(deg + 1);
+-    for k in 0..=deg {
++    let len = deg + 1;
++    // Fixed-capacity, in place (spec §4.2): no allocation.
++    let coeff = |k: usize| -> V {
+         let mut acc = zero.clone();
+         let lo = k.saturating_sub(n);
+         let hi = k.min(m);
+@@ -228,9 +252,11 @@
+                 S::from_i64(binom(m, i)) * S::from_i64(binom(n, j)) / S::from_i64(binom(deg, k));
+             acc = acc + f(a.coeff(i), b.coeff(j)) * w;
+         }
+-        out.push(acc);
+-    }
+-    Bern::from_coeffs(&out)
++        acc
++    };
++    let first = coeff(0);
++    let coeffs = core::array::from_fn(|k| if k < len { coeff(k) } else { first.clone() });
++    Bern { coeffs, len }
+ }
+ 
+ // Manual serde impls: serde covers [T; N] only for N <= 32, and
+diff -ru '--exclude=target' '--exclude=Cargo.lock' '--exclude=change.diff' /home/caseydigennaro/fleet-handoff/work/specs/pythagorean-hodograph-0.2/skeleton/src/curve.rs /tmp/ph-0.2-fix/src/curve.rs
+--- /home/caseydigennaro/fleet-handoff/work/specs/pythagorean-hodograph-0.2/skeleton/src/curve.rs	2026-12-28 17:05:57.000000000 -0900
++++ /tmp/ph-0.2-fix/src/curve.rs	2026-12-29 01:23:29.518368829 -0900
+@@ -83,51 +83,18 @@
+     where
+         Self::S: Float,
+     {
+-        // TODO(0.2, spec §4.1): delegate to param_at_arclength_from with
+-        // hint s/total; tolerance |s(t) - s| <= 16·ε·total (ε = S::epsilon()),
+-        // so f32 terminates on the residual, not on the iteration cap.
+-        let zero = Self::S::zero();
+-        let one = Self::S::one();
++        // Spec §4.1: start the safeguarded Newton from the rectilinear
++        // estimate s/total, which is exactly the warm-started solver
++        // with that hint. A zero total (degenerate curve) cannot be
++        // divided by; hand the solver a zero hint and let the range
++        // check and endpoint short-circuits settle it.
+         let total = self.total_arc_length();
+-        if s < zero.clone() || s > total.clone() {
+-            return Err(Error::ArclengthOutOfRange);
+-        }
+-        if s == zero.clone() {
+-            return Ok(zero);
+-        }
+-        if s == total.clone() {
+-            return Ok(one);
+-        }
+-        let mut lo = zero.clone();
+-        let mut hi = one.clone();
+-        let mut t = s.clone() / total.clone();
+-        let tol = 1e-13 * (1.0 + total.to_f64());
+-        for _ in 0..100 {
+-            let st = self.arc_length(t.clone());
+-            let err = st - s.clone();
+-            if err.to_f64().abs() <= tol {
+-                return Ok(t);
+-            }
+-            if err > zero.clone() {
+-                hi = t.clone();
+-            } else {
+-                lo = t.clone();
+-            }
+-            let sig = self.speed(t.clone());
+-            let mut tn = if sig > zero.clone() {
+-                t.clone() - err / sig
+-            } else {
+-                (lo.clone() + hi.clone()) / (one.clone() + one.clone())
+-            };
+-            if tn <= lo || tn >= hi {
+-                tn = (lo.clone() + hi.clone()) / (one.clone() + one.clone());
+-            }
+-            t = tn;
+-            if (hi.clone() - lo.clone()).to_f64() < 1e-15 {
+-                return Ok(t);
+-            }
+-        }
+-        Ok(t)
++        let hint = if total.is_zero() {
++            Self::S::zero()
++        } else {
++            s.clone() / total
++        };
++        self.param_at_arclength_from(s, hint)
+     }
+ }
+ 
+@@ -156,8 +123,85 @@
+     C::S: Float,
+ {
+     fn param_at_arclength_from(&self, s: Self::S, hint: Self::S) -> Result<Self::S> {
+-        let _ = (s, hint);
+-        todo!("0.2 spec §4.1: safeguarded Newton from hint")
++        let zero = Self::S::zero();
++        let one = Self::S::one();
++        let two = one.clone() + one.clone();
++        let total = self.total_arc_length();
++        if s < zero || s > total {
++            return Err(Error::ArclengthOutOfRange);
++        }
++        // Endpoints are exact: the residual there is identically zero.
++        if s == zero {
++            return Ok(zero);
++        }
++        if s == total {
++            return Ok(one);
++        }
++        // Contract tolerance: |arc_length(t) - s| <= 16 * eps * total.
++        // Scaled by epsilon (not a hard-coded 1e-13) so f32 terminates
++        // on the residual rather than on the iteration cap.
++        let tol = Self::S::from_f64(16.0) * Self::S::epsilon() * total.clone();
++
++        // Bracket [lo, hi] with arc_length(lo) < s < arc_length(hi);
++        // both endpoint short-circuits above guarantee strictness.
++        let mut lo = zero.clone();
++        let mut hi = one;
++        // Clamp the hint to [0, 1]; a non-finite hint (e.g. NaN) fails
++        // the range check and starts from the midpoint instead.
++        let mut t = if hint >= lo && hint <= hi {
++            hint
++        } else {
++            (lo.clone() + hi.clone()) / two.clone()
++        };
++        // Remember the best iterate so far: if the bracket collapses in
++        // floating point (lo and hi adjacent), the best residual wins.
++        let mut best_t = t.clone();
++        let mut best_err: Option<Self::S> = None;
++
++        for _ in 0..200 {
++            let st = self.arc_length(t.clone());
++            let err = st - s.clone();
++            let abs_err = err.clone().abs();
++            if best_err.as_ref().map_or(true, |b| abs_err < *b) {
++                best_err = Some(abs_err.clone());
++                best_t = t.clone();
++            }
++            if abs_err <= tol {
++                return Ok(t);
++            }
++            // Tighten the bracket around the root.
++            if err > zero {
++                hi = t.clone();
++            } else {
++                lo = t.clone();
++            }
++            // Safeguarded Newton: step on F(t) = arc_length(t) - s,
++            // whose derivative is the speed sigma(t) >= 0.
++            let mid = (lo.clone() + hi.clone()) / two.clone();
++            let sig = self.speed(t.clone());
++            let mut tn = if sig > zero {
++                t.clone() - err / sig
++            } else {
++                // Zero speed: Newton is undefined here, bisect.
++                mid.clone()
++            };
++            // Keep the iterate strictly inside the bracket; if Newton
++            // leaves it (or lands on a boundary, or is non-finite),
++            // fall back to the bisection midpoint.
++            if !(tn > lo && tn < hi) {
++                tn = mid;
++            }
++            if tn == lo || tn == hi || tn == t {
++                // Bracket is adjacent in floating point: no further
++                // progress is representable. Return the best residual.
++                return Ok(best_t);
++            }
++            t = tn;
++        }
++        // Iteration cap (not expected to be reached): return the best
++        // iterate seen, which still satisfies the contract whenever the
++        // loop exited via the residual test.
++        Ok(best_t)
+     }
+ }
+ 
+@@ -347,6 +391,14 @@
+ 
+     /// The branch chosen by `policy`, if the set is non-empty.
+     pub fn best(&self, policy: SelectionPolicy) -> Option<&Solution<C>> {
++        if policy == SelectionPolicy::MinAbsoluteRotation {
++            if let Some(b) = self.best_by_abs_rotation() {
++                return Some(b);
++            }
++            // No branch carries abs_rotation (exact paths): fall back
++            // to the exact functional (spec §3.3).
++            return self.best(SelectionPolicy::MinBendingJ);
++        }
+         if policy == SelectionPolicy::MinBendingEnergy {
+             if let Some(b) = self.best_by_energy() {
+                 return Some(b);
+@@ -363,7 +415,7 @@
+                 SelectionPolicy::MinArcLength => cand.arc_length < champion.arc_length,
+                 SelectionPolicy::MaxArcLength => cand.arc_length > champion.arc_length,
+                 SelectionPolicy::MinBendingEnergy => unreachable!("handled above"),
+-                SelectionPolicy::MinAbsoluteRotation => todo!("0.2 spec §3.3"),
++                SelectionPolicy::MinAbsoluteRotation => unreachable!("handled above"),
+             };
+             if better {
+                 champion = cand;
+@@ -372,6 +424,29 @@
+         Some(champion)
+     }
+ 
++    /// Minimum `abs_rotation`; ties within 1e-12 break by
++    /// `bending_j` (spec §3.3). `None` when no branch carries it.
++    fn best_by_abs_rotation(&self) -> Option<&Solution<C>> {
++        let mut champion: Option<&Solution<C>> = None;
++        for cand in self.iter() {
++            let Some(ar) = cand.abs_rotation else {
++                continue;
++            };
++            match champion {
++                None => champion = Some(cand),
++                Some(ch) => {
++                    let car = ch.abs_rotation.expect("champion has abs_rotation");
++                    if ar < car - 1e-12 {
++                        champion = Some(cand);
++                    } else if (ar - car).abs() <= 1e-12 && cand.bending_j < ch.bending_j {
++                        champion = Some(cand);
++                    }
++                }
++            }
++        }
++        champion
++    }
++
+     fn best_by_energy(&self) -> Option<&Solution<C>> {
+         let mut champion: Option<&Solution<C>> = None;
+         for cand in self.iter() {
+diff -ru '--exclude=target' '--exclude=Cargo.lock' '--exclude=change.diff' /home/caseydigennaro/fleet-handoff/work/specs/pythagorean-hodograph-0.2/skeleton/src/exact.rs /tmp/ph-0.2-fix/src/exact.rs
+--- /home/caseydigennaro/fleet-handoff/work/specs/pythagorean-hodograph-0.2/skeleton/src/exact.rs	2026-12-28 17:05:57.000000000 -0900
++++ /tmp/ph-0.2-fix/src/exact.rs	2026-12-29 01:30:33.064014979 -0900
+@@ -261,8 +261,42 @@
+ /// square in ℚ). Budget exceeded is an error, not `None` (0.1 returned
+ /// `None`, i.e. "not a square", for large inputs — a false verdict).
+ pub fn poly_sqrt(p: &RatPoly, budget: ExactBudget) -> Result<Option<RatPoly>> {
+-    let _ = (p, budget, yun_squarefree as fn(&RatPoly) -> Vec<RatPoly>);
+-    todo!("0.2 spec §7.4")
++    if p.max_coeff_bits() > budget.max_coeff_bits {
++        return Err(Error::BudgetExceeded {
++            what: "polynomial coefficients exceed max_coeff_bits",
++        });
++    }
++    if p.is_zero() {
++        return Ok(Some(RatPoly::zero()));
++    }
++    let deg = p.degree().unwrap();
++    if deg % 2 != 0 {
++        return Ok(None);
++    }
++    let lc = p.leading();
++    let Some(root_lc) = lc.sqrt_exact() else {
++        return Ok(None);
++    };
++    let m = p.monic();
++    let factors = yun_squarefree(&m);
++    let mut root = RatPoly::constant(Rational::one());
++    for (i, a) in factors.iter().enumerate() {
++        let mult = i + 1;
++        if a.degree().unwrap_or(0) == 0 {
++            continue;
++        }
++        if mult % 2 == 1 {
++            return Ok(None);
++        }
++        for _ in 0..(mult / 2) {
++            root = root * a.clone();
++        }
++    }
++    root = root * RatPoly::constant(root_lc);
++    if root.clone() * root.clone() != *p {
++        return Ok(None);
++    }
++    Ok(Some(root))
+ }
+ 
+ /// Decide whether `p` is the square of a **real** polynomial, and if so
+@@ -275,8 +309,31 @@
+ /// `scale = lc(p)` and `s = m` (monic). The zero polynomial returns
+ /// `Some((1, 0))`.
+ pub fn poly_sqrt_real(p: &RatPoly, budget: ExactBudget) -> Result<Option<(Rational, RatPoly)>> {
+-    let _ = (p, budget);
+-    todo!("0.2 spec §7.4")
++    if p.max_coeff_bits() > budget.max_coeff_bits {
++        return Err(Error::BudgetExceeded {
++            what: "polynomial coefficients exceed max_coeff_bits",
++        });
++    }
++    if p.is_zero() {
++        return Ok(Some((Rational::one(), RatPoly::zero())));
++    }
++    let lc = p.leading();
++    if lc < Rational::zero() {
++        return Ok(None);
++    }
++    if lc.sqrt_exact().is_some() {
++        // Leading coefficient is a rational square: scale 1.
++        return Ok(match poly_sqrt(p, budget)? {
++            Some(s) => Some((Rational::one(), s)),
++            None => None,
++        });
++    }
++    // Otherwise scale = lc and the monic part must be a rational square.
++    let m = p.monic();
++    Ok(match poly_sqrt(&m, budget)? {
++        Some(s) => Some((lc, s)),
++        None => None,
++    })
+ }
+ 
+ /// The verdict of a PH verification (0.2, spec §7.4).
+@@ -309,7 +366,10 @@
+     /// True iff PH with `scale == 1`: σ itself is rational, so arc
+     /// length is rational at rational parameters.
+     pub fn rational_speed(&self) -> bool {
+-        todo!("0.2 spec §7.4")
++        match self {
++            PhVerdict::Ph { scale, .. } => *scale == Rational::one(),
++            PhVerdict::NotPh => false,
++        }
+     }
+ }
+ 
+@@ -345,8 +405,10 @@
+     if p.is_zero() {
+         return Err(Error::ZeroPreimage);
+     }
+-    let _ = budget;
+-    todo!("0.2 spec §7.4: poly_sqrt_real with the budget")
++    match poly_sqrt_real(&p, budget)? {
++        Some((scale, sigma)) => Ok(PhVerdict::Ph { scale, sigma }),
++        None => Ok(PhVerdict::NotPh),
++    }
+ }
+ 
+ /// Hodograph Bernstein coefficients (per component) from control
+@@ -377,11 +439,11 @@
+ /// let w = [Cx::new(r(1, 1), r(0, 1)), Cx::new(r(0, 1), r(1, 1)), Cx::new(r(-1, 1), r(0, 1))];
+ /// let c = PlanarPhQuintic::<Rational>::from_preimage(Vec2::new(r(0, 1), r(0, 1)), w).unwrap();
+ /// match verify_ph_planar(&c.control_points()).unwrap() {
+-///     PhVerdict::Ph { sigma } => {
++///     PhVerdict::Ph { sigma, .. } => {
+ ///         // σ Bernstein coeffs for this data are [1, 0, 1/3, 0, 1] (battery B1).
+ ///         assert_eq!(sigma.coeffs().len(), 5);
+ ///     }
+-///     PhVerdict::NotPh => panic!("constructed PH curve must verify"),
++///     _ => panic!("constructed PH curve must verify"),
+ /// }
+ /// ```
+ pub fn verify_ph_planar(ctrl: &[Vec2<Rational>]) -> Result<PhVerdict> {
+@@ -487,19 +549,24 @@
+     /// (e.g. `scale` not a square, or a non-primitive PH quintic
+     /// `r′ = h·w²` with `h` a non-constant real factor).
+     pub fn from_control_points_exact(ctrl: &[Vec2<Rational>; 6]) -> Result<Self> {
+-        // TODO(0.2 §7.5): verify first; NotPh vs NoPreimage.
++        // Spec §7.5: decide PH-ness first; NotPh is distinct from a PH
++        // curve that merely has no pre-image in ℚ(i)[ξ] (NoPreimage).
++        match verify_ph_planar(&ctrl[..])? {
++            PhVerdict::NotPh => {
++                return Err(Error::NotPh {
++                    detail: "control points are not a PH curve",
++                })
++            }
++            PhVerdict::Ph { .. } => {}
++        }
+         let five = Rational::from_i64(5);
+         let mut h: [Cx<Rational>; 5] = core::array::from_fn(|_| Cx::zero());
+         for i in 0..5 {
+             let d = (ctrl[i + 1].clone() - ctrl[i].clone()) * five.clone();
+             h[i] = Cx::new(d.x, d.y);
+         }
+-        let w0 = cx_sqrt_exact(h[0].clone()).ok_or(Error::NotPh {
+-            detail: "h0 is not a square in Q(i)",
+-        })?;
+-        let w2p = cx_sqrt_exact(h[4].clone()).ok_or(Error::NotPh {
+-            detail: "h4 is not a square in Q(i)",
+-        })?;
++        let w0 = cx_sqrt_exact(h[0].clone()).ok_or(Error::NoPreimage)?;
++        let w2p = cx_sqrt_exact(h[4].clone()).ok_or(Error::NoPreimage)?;
+         for w2sign in [Rational::one(), -Rational::one()] {
+             let w2 = w2p.clone() * w2sign;
+             let w1 = if !w0.clone().norm_sq().is_zero() {
+@@ -507,17 +574,13 @@
+             } else if !w2.clone().norm_sq().is_zero() {
+                 h[3].clone() / w2.clone()
+             } else {
+-                cx_sqrt_exact(h[2].clone() * Rational::from_ratio(3, 2)).ok_or(Error::NotPh {
+-                    detail: "h2 is not a square in Q(i)",
+-                })?
++                cx_sqrt_exact(h[2].clone() * Rational::from_ratio(3, 2)).ok_or(Error::NoPreimage)?
+             };
+             if hodograph_matches_exact(&[w0.clone(), w1.clone(), w2.clone()], &h) {
+                 return Self::from_preimage(ctrl[0].clone(), [w0, w1, w2]);
+             }
+         }
+-        Err(Error::NotPh {
+-            detail: "hodograph does not factor as w^2 over Q(i)",
+-        })
++        Err(Error::NoPreimage)
+     }
+ }
+ 
+@@ -526,28 +589,29 @@
+     /// exactly (the cubic analogue of
+     /// [`PlanarPhQuintic::from_control_points_exact`]).
+     pub fn from_control_points_exact(ctrl: &[Vec2<Rational>; 4]) -> Result<Self> {
+-        // TODO(0.2 §7.5): verify first; NotPh vs NoPreimage.
++        match verify_ph_planar(&ctrl[..])? {
++            PhVerdict::NotPh => {
++                return Err(Error::NotPh {
++                    detail: "control points are not a PH curve",
++                })
++            }
++            PhVerdict::Ph { .. } => {}
++        }
+         let three = Rational::from_i64(3);
+         let mut h: [Cx<Rational>; 3] = core::array::from_fn(|_| Cx::zero());
+         for i in 0..3 {
+             let d = (ctrl[i + 1].clone() - ctrl[i].clone()) * three.clone();
+             h[i] = Cx::new(d.x, d.y);
+         }
+-        let w0 = cx_sqrt_exact(h[0].clone()).ok_or(Error::NotPh {
+-            detail: "h0 is not a square in Q(i)",
+-        })?;
+-        let w1p = cx_sqrt_exact(h[2].clone()).ok_or(Error::NotPh {
+-            detail: "h2 is not a square in Q(i)",
+-        })?;
++        let w0 = cx_sqrt_exact(h[0].clone()).ok_or(Error::NoPreimage)?;
++        let w1p = cx_sqrt_exact(h[2].clone()).ok_or(Error::NoPreimage)?;
+         for w1sign in [Rational::one(), -Rational::one()] {
+             let w1 = w1p.clone() * w1sign;
+             if w0.clone() * w1.clone() == h[1] {
+                 return Self::from_preimage(ctrl[0].clone(), [w0.clone(), w1]);
+             }
+         }
+-        Err(Error::NotPh {
+-            detail: "cubic hodograph does not factor as w^2 over Q(i)",
+-        })
++        Err(Error::NoPreimage)
+     }
+ }
+ 
+diff -ru '--exclude=target' '--exclude=Cargo.lock' '--exclude=change.diff' /home/caseydigennaro/fleet-handoff/work/specs/pythagorean-hodograph-0.2/skeleton/src/feedrate.rs /tmp/ph-0.2-fix/src/feedrate.rs
+--- /home/caseydigennaro/fleet-handoff/work/specs/pythagorean-hodograph-0.2/skeleton/src/feedrate.rs	2026-12-28 17:05:57.000000000 -0900
++++ /tmp/ph-0.2-fix/src/feedrate.rs	2026-12-29 01:30:33.072014935 -0900
+@@ -97,7 +97,38 @@
+     /// either a tangential limit is present or every `axis_accel` is
+     /// finite. Violations are [`Error::InvalidInput`].
+     pub fn validate(&self) -> Result<()> {
+-        todo!("0.2 spec §9.1")
++        if !(self.feed.is_finite() && self.feed > 0.0) {
++            return Err(Error::InvalidInput {
++                what: "feed must be finite and > 0",
++            });
++        }
++        if let Some(a) = self.tangential_accel {
++            if !(a.is_finite() && a > 0.0) {
++                return Err(Error::InvalidInput {
++                    what: "tangential_accel must be finite and > 0",
++                });
++            }
++        }
++        for j in 0..D {
++            let v = self.axis_velocity[j];
++            let a = self.axis_accel[j];
++            if v.is_nan() || v <= 0.0 {
++                return Err(Error::InvalidInput {
++                    what: "axis_velocity must be > 0 and not NaN",
++                });
++            }
++            if a.is_nan() || a <= 0.0 {
++                return Err(Error::InvalidInput {
++                    what: "axis_accel must be > 0 and not NaN",
++                });
++            }
++        }
++        if self.tangential_accel.is_none() && self.axis_accel.iter().any(|a| !a.is_finite()) {
++            return Err(Error::InvalidInput {
++                what: "acceleration is unbounded: no tangential limit and an infinite axis_accel",
++            });
++        }
++        Ok(())
+     }
+ }
+ 
+@@ -290,8 +321,123 @@
+     where
+         P: FeedPath<D> + ?Sized,
+     {
+-        let _ = (path, limits, options);
+-        todo!("0.2 spec §9")
++        limits.validate()?;
++        if !(options.tolerance > 0.0) {
++            return Err(Error::InvalidInput {
++                what: "tolerance must be > 0",
++            });
++        }
++        if options.verify_subsamples == 0 {
++            return Err(Error::InvalidInput {
++                what: "verify_subsamples must be > 0",
++            });
++        }
++        if options.min_intervals == 0 {
++            return Err(Error::InvalidInput {
++                what: "min_intervals must be > 0",
++            });
++        }
++        if !(options.start_speed >= 0.0 && options.start_speed.is_finite()) {
++            return Err(Error::InvalidInput {
++                what: "start_speed must be finite and >= 0",
++            });
++        }
++        if !(options.end_speed >= 0.0 && options.end_speed.is_finite()) {
++            return Err(Error::InvalidInput {
++                what: "end_speed must be finite and >= 0",
++            });
++        }
++        path.validate()?;
++        let total = path.length();
++        if !(total > 0.0 && total.is_finite()) {
++            return Err(Error::InvalidInput {
++                what: "path length must be finite and > 0",
++            });
++        }
++        let joints = path.joints();
++        let mut grid = build_initial_grid::<D, P>(path, options, &joints, total);
++        let x_end = options.end_speed * options.end_speed;
++        let x_start = options.start_speed * options.start_speed;
++        let mut rounds = 0usize;
++        loop {
++            let gp =
++                plan_on_grid::<D, P>(path, limits, options, &grid, &joints, total, x_start, x_end)?;
++            let n = grid.len() - 1;
++            let mut worst_v = 0.0_f64;
++            let mut worst_a = 0.0_f64;
++            let mut split = alloc::vec![false; n];
++            for i in 0..n {
++                let (rv, ra) = verify_interval::<D, P>(
++                    path, limits, options, &grid, &gp.x, &gp.u, i, &joints, total,
++                );
++                worst_v = worst_v.max(rv);
++                worst_a = worst_a.max(ra);
++                if rv > 1.0 + options.tolerance || ra > 1.0 + options.tolerance {
++                    split[i] = true;
++                }
++            }
++            if worst_v <= 1.0 + options.tolerance && worst_a <= 1.0 + options.tolerance {
++                let mut bindings = Vec::with_capacity(n);
++                for i in 0..n {
++                    let d = grid[i + 1] - grid[i];
++                    bindings.push(binding_for_interval::<D>(
++                        &gp.omega[i],
++                        gp.u[i],
++                        gp.x[i],
++                        d,
++                        gp.ksets[i + 1],
++                        gp.corners[i + 1],
++                    ));
++                }
++                let mut times = Vec::with_capacity(n + 1);
++                times.push(0.0);
++                for i in 0..n {
++                    let d = grid[i + 1] - grid[i];
++                    let v0 = m_sqrt(gp.x[i].max(0.0));
++                    let v1 = m_sqrt(gp.x[i + 1].max(0.0));
++                    let denom = v0 + v1;
++                    if denom <= 0.0 {
++                        return Err(Error::Numerical {
++                            what: "interval with both endpoint speeds zero",
++                        });
++                    }
++                    let dt = 2.0 * d / denom;
++                    let t = times[i] + dt;
++                    times.push(t);
++                }
++                return Ok(Profile {
++                    grid,
++                    x: gp.x,
++                    u: gp.u,
++                    times,
++                    bindings,
++                    report: PlanReport {
++                        intervals: n,
++                        refinements: rounds,
++                        worst_velocity_ratio: worst_v,
++                        worst_accel_ratio: worst_a,
++                    },
++                });
++            }
++            if rounds >= options.max_refinements {
++                return Err(Error::Infeasible {
++                    what: "verified constraint ratios exceed tolerance within max_refinements",
++                });
++            }
++            let mut new_grid = Vec::with_capacity(grid.len() + n);
++            new_grid.push(grid[0]);
++            for i in 0..n {
++                if split[i] {
++                    let m = 0.5 * (grid[i] + grid[i + 1]);
++                    if m > grid[i] && m < grid[i + 1] {
++                        new_grid.push(m);
++                    }
++                }
++                new_grid.push(grid[i + 1]);
++            }
++            grid = new_grid;
++            rounds += 1;
++        }
+     }
+ 
+     /// The classical constant-feed profile (Farouki & Shah 1996): speed
+@@ -300,8 +446,25 @@
+     /// `length / feed`. [`Error::InvalidInput`] unless both are finite
+     /// and > 0.
+     pub fn constant(length: f64, feed: f64) -> Result<Profile> {
+-        let _ = (length, feed);
+-        todo!("0.2 spec §10.3")
++        if !(length.is_finite() && length > 0.0 && feed.is_finite() && feed > 0.0) {
++            return Err(Error::InvalidInput {
++                what: "constant profile needs finite length and feed, both > 0",
++            });
++        }
++        let v2 = feed * feed;
++        Ok(Profile {
++            grid: alloc::vec![0.0, length],
++            x: alloc::vec![v2, v2],
++            u: alloc::vec![0.0],
++            times: alloc::vec![0.0, length / feed],
++            bindings: alloc::vec![Binding::Feed],
++            report: PlanReport {
++                intervals: 1,
++                refinements: 0,
++                worst_velocity_ratio: 1.0,
++                worst_accel_ratio: 1.0,
++            },
++        })
+     }
+ 
+     /// Total time.
+@@ -317,14 +480,70 @@
+     /// State at time `t`, clamped to `[0, duration]`. Allocation-free
+     /// (binary search over the interval start times).
+     pub fn state_at(&self, t: f64) -> PathState {
+-        let _ = t;
+-        todo!("0.2 spec §10.1")
++        let n = self.u.len();
++        let total_t = self.duration();
++        if n == 0 {
++            return PathState {
++                t: 0.0,
++                s: 0.0,
++                speed: 0.0,
++                accel: 0.0,
++            };
++        }
++        if t >= total_t {
++            return PathState {
++                t: total_t,
++                s: self.length(),
++                speed: m_sqrt(self.x[n].max(0.0)),
++                accel: self.u[n - 1],
++            };
++        }
++        let tc = if t <= 0.0 { 0.0 } else { t };
++        // binary search: times[i] <= tc < times[i+1], i clamped to 0..n-1
++        let mut lo = 0usize;
++        let mut hi = n; // interval break index
++        while lo + 1 < hi {
++            let mid = (lo + hi) / 2;
++            if self.times[mid] <= tc {
++                lo = mid;
++            } else {
++                hi = mid;
++            }
++        }
++        let i = lo.min(n - 1);
++        let tau = tc - self.times[i];
++        let vi = m_sqrt(self.x[i].max(0.0));
++        let s = self.grid[i] + vi * tau + 0.5 * self.u[i] * tau * tau;
++        PathState {
++            t: tc,
++            s,
++            speed: vi + self.u[i] * tau,
++            accel: self.u[i],
++        }
+     }
+ 
+     /// Path speed at arc length `s` (clamped): `√x(s)`.
+     pub fn speed_at_arclength(&self, s: f64) -> f64 {
+-        let _ = s;
+-        todo!("0.2 spec §10.1")
++        let n = self.u.len();
++        if n == 0 {
++            return 0.0;
++        }
++        let sc = s.clamp(self.grid[0], self.grid[n]);
++        // interval i with grid[i] <= sc <= grid[i+1]; a knot belongs to
++        // the interval starting there (so s = length uses the last one).
++        let mut lo = 0usize;
++        let mut hi = n;
++        while lo + 1 < hi {
++            let mid = (lo + hi) / 2;
++            if self.grid[mid] <= sc {
++                lo = mid;
++            } else {
++                hi = mid;
++            }
++        }
++        let i = lo.min(n - 1);
++        let x = self.x[i] + 2.0 * self.u[i] * (sc - self.grid[i]);
++        m_sqrt(x.max(0.0))
+     }
+ 
+     /// Grid knots `s_0 = 0 < … < s_N = length`.
+@@ -358,6 +577,623 @@
+     }
+ }
+ 
++// ---------------------------------------------------------------------------
++// f64 math wrappers: std, or libm when built no_std (feedrate requires one)
++// ---------------------------------------------------------------------------
++
++#[cfg(feature = "std")]
++fn m_sqrt(x: f64) -> f64 {
++    x.sqrt()
++}
++#[cfg(all(not(feature = "std"), feature = "libm"))]
++fn m_sqrt(x: f64) -> f64 {
++    libm::Libm::<f64>::sqrt(x)
++}
++#[cfg(all(not(feature = "std"), not(feature = "libm")))]
++fn m_sqrt(_x: f64) -> f64 {
++    0.0
++}
++
++#[cfg(feature = "std")]
++fn m_acos(x: f64) -> f64 {
++    x.acos()
++}
++#[cfg(all(not(feature = "std"), feature = "libm"))]
++fn m_acos(x: f64) -> f64 {
++    libm::Libm::<f64>::acos(x)
++}
++#[cfg(all(not(feature = "std"), not(feature = "libm")))]
++fn m_acos(_x: f64) -> f64 {
++    0.0
++}
++
++#[cfg(feature = "std")]
++fn m_ceil(x: f64) -> f64 {
++    x.ceil()
++}
++#[cfg(all(not(feature = "std"), feature = "libm"))]
++fn m_ceil(x: f64) -> f64 {
++    libm::Libm::<f64>::ceil(x)
++}
++#[cfg(all(not(feature = "std"), not(feature = "libm")))]
++fn m_ceil(x: f64) -> f64 {
++    x
++}
++
++#[cfg(feature = "std")]
++fn m_round(x: f64) -> f64 {
++    x.round()
++}
++#[cfg(all(not(feature = "std"), feature = "libm"))]
++fn m_round(x: f64) -> f64 {
++    libm::Libm::<f64>::round(x)
++}
++#[cfg(all(not(feature = "std"), not(feature = "libm")))]
++fn m_round(x: f64) -> f64 {
++    x
++}
++
++// ---------------------------------------------------------------------------
++// Planner helpers (spec §9): polynomial checks, the 2-D LP, grid, passes
++// ---------------------------------------------------------------------------
++
++/// Power-basis coefficients of a scalar polynomial given in Bernstein
++/// form (degree ≤ 8).
++fn bern_to_power_f64(bern: &[f64]) -> Vec<f64> {
++    let n = bern.len() - 1;
++    let mut out = alloc::vec![0.0_f64; n + 1];
++    for (i, b) in bern.iter().enumerate() {
++        for k in 0..=(n - i) {
++            let j = i + k;
++            let mut coeff =
++                b * crate::bern::binom(n, i) as f64 * crate::bern::binom(n - i, k) as f64;
++            if k % 2 == 1 {
++                coeff = -coeff;
++            }
++            out[j] += coeff;
++        }
++    }
++    out
++}
++
++fn poly_eval_f64(a: &[f64], t: f64) -> f64 {
++    let mut v = 0.0_f64;
++    for c in a.iter().rev() {
++        v = v * t + c;
++    }
++    v
++}
++
++fn poly_deriv_f64(a: &[f64]) -> Vec<f64> {
++    if a.len() <= 1 {
++        return alloc::vec![0.0];
++    }
++    (1..a.len()).map(|i| a[i] * i as f64).collect()
++}
++
++/// `Error::ZeroSpeed` iff min σ ≤ 1e-12·max σ over [0, 1], with min and
++/// max over the endpoints and the real roots of σ′ in (0, 1) (§9.2).
++fn validate_sigma_coeffs(bern: &[f64]) -> Result<()> {
++    let p = bern_to_power_f64(bern);
++    let dp = poly_deriv_f64(&p);
++    let roots = crate::planar::fpoly_roots_open_unit(&dp);
++    let mut lo = f64::INFINITY;
++    let mut hi = f64::NEG_INFINITY;
++    {
++        let mut sample = |t: f64| {
++            let v = poly_eval_f64(&p, t);
++            lo = lo.min(v);
++            hi = hi.max(v);
++        };
++        sample(0.0);
++        sample(1.0);
++        for t in roots {
++            sample(t);
++        }
++    }
++    if !(hi > 0.0) || lo <= 1e-12 * hi {
++        return Err(Error::ZeroSpeed);
++    }
++    Ok(())
++}
++
++/// One linear constraint row `a·u + b·x ≤ c` in the TOPP-RA variables
++/// `u = s̈`, `x = ṡ²`, with the limit category it came from.
++#[derive(Clone, Copy, Debug)]
++struct Row {
++    a: f64,
++    b: f64,
++    c: f64,
++    tag: Option<Binding>,
++}
++
++/// Constraint rows at one geometry (spec §9.3): feed, x ≥ 0, per-axis
++/// velocity, per-axis acceleration (both signs), tangential acceleration.
++fn geometry_rows<const D: usize>(g: &PathGeometry<D>, limits: &Limits<D>) -> Vec<Row> {
++    let mut rows = Vec::with_capacity(2 * D + 4);
++    let f2 = limits.feed * limits.feed;
++    rows.push(Row {
++        a: 0.0,
++        b: 1.0,
++        c: f2,
++        tag: Some(Binding::Feed),
++    });
++    rows.push(Row {
++        a: 0.0,
++        b: -1.0,
++        c: 0.0,
++        tag: None,
++    });
++    for j in 0..D {
++        let v = limits.axis_velocity[j];
++        if v.is_finite() {
++            let tj = g.tangent[j];
++            if tj != 0.0 {
++                rows.push(Row {
++                    a: 0.0,
++                    b: tj * tj,
++                    c: v * v,
++                    tag: Some(Binding::AxisVelocity(j)),
++                });
++            }
++        }
++    }
++    for j in 0..D {
++        let a = limits.axis_accel[j];
++        if a.is_finite() {
++            let tj = g.tangent[j];
++            let kj = g.curvature[j];
++            rows.push(Row {
++                a: tj,
++                b: kj,
++                c: a,
++                tag: Some(Binding::AxisAccel(j)),
++            });
++            rows.push(Row {
++                a: -tj,
++                b: -kj,
++                c: a,
++                tag: Some(Binding::AxisAccel(j)),
++            });
++        }
++    }
++    if let Some(a) = limits.tangential_accel {
++        rows.push(Row {
++            a: 1.0,
++            b: 0.0,
++            c: a,
++            tag: Some(Binding::TangentialAccel),
++        });
++        rows.push(Row {
++            a: -1.0,
++            b: 0.0,
++            c: a,
++            tag: Some(Binding::TangentialAccel),
++        });
++    }
++    rows
++}
++
++/// Substitute `x_end = x_i + 2Δu` into rows written at the interval's
++/// end geometry: `a u + b(x_i + 2Δu) ≤ c` → `(a + 2Δb)u + b x_i ≤ c`.
++fn end_rows(rows: &[Row], delta: f64) -> Vec<Row> {
++    rows.iter()
++        .map(|r| Row {
++            a: r.a + 2.0 * delta * r.b,
++            b: r.b,
++            c: r.c,
++            tag: r.tag,
++        })
++        .collect()
++}
++
++/// Geometry at arc length `s`, choosing the one-sided limit at a joint:
++/// `before` selects the earlier segment's end, otherwise the later
++/// segment's start (matching §9.2's convention for joints).
++fn geometry_at_s<const D: usize, P: FeedPath<D> + ?Sized>(
++    path: &P,
++    s: f64,
++    before: bool,
++    joints: &[Joint],
++    total: f64,
++) -> PathGeometry<D> {
++    let tol = 1e-12 * total.max(1e-12);
++    for j in joints {
++        if (j.s - s).abs() <= tol {
++            return path.geometry(if before { j.before } else { j.after });
++        }
++    }
++    path.geometry(path.locate(s, None))
++}
++
++fn angle_between<const D: usize>(a: &[f64; D], b: &[f64; D]) -> f64 {
++    let mut dot = 0.0_f64;
++    for j in 0..D {
++        dot += a[j] * b[j];
++    }
++    m_acos(dot.clamp(-1.0, 1.0))
++}
++
++/// Initial grid (spec §9.3): mandatory knots {0, L} ∪ joints ∪
++/// grid_hints(); each piece is bisected until it is no longer than
++/// L/min_intervals and its midpoint tangent turning is within
++/// max_turn_step.
++fn build_initial_grid<const D: usize, P: FeedPath<D> + ?Sized>(
++    path: &P,
++    options: &PlanOptions,
++    joints: &[Joint],
++    total: f64,
++) -> Vec<f64> {
++    let mut base = Vec::with_capacity(joints.len() + 4);
++    base.push(0.0);
++    base.push(total);
++    for j in joints {
++        if j.s > 0.0 && j.s < total {
++            base.push(j.s);
++        }
++    }
++    for h in path.grid_hints() {
++        if h.is_finite() && h > 0.0 && h < total {
++            base.push(h);
++        }
++    }
++    base.sort_by(|a, b| a.partial_cmp(b).unwrap_or(core::cmp::Ordering::Equal));
++    let tol = 1e-12 * total.max(1e-12);
++    let mut knots = Vec::with_capacity(base.len());
++    for s in base {
++        if knots.last().map_or(true, |p: &f64| (s - *p).abs() > tol) {
++            knots.push(s);
++        }
++    }
++    let step = total / options.min_intervals as f64;
++    let mut out = Vec::new();
++    out.push(knots[0]);
++    for w in knots.windows(2) {
++        subdivide_piece(
++            path,
++            w[0],
++            w[1],
++            step,
++            options.max_turn_step,
++            joints,
++            total,
++            0,
++            &mut out,
++        );
++    }
++    out
++}
++
++#[allow(clippy::too_many_arguments)]
++fn subdivide_piece<const D: usize, P: FeedPath<D> + ?Sized>(
++    path: &P,
++    a: f64,
++    b: f64,
++    step: f64,
++    max_turn: f64,
++    joints: &[Joint],
++    total: f64,
++    depth: usize,
++    out: &mut Vec<f64>,
++) {
++    let mid = 0.5 * (a + b);
++    if !(mid > a && mid < b) || depth > 60 {
++        out.push(b);
++        return;
++    }
++    let ta = geometry_at_s(path, a, false, joints, total).tangent;
++    let tm = geometry_at_s(path, mid, false, joints, total).tangent;
++    let tb = geometry_at_s(path, b, true, joints, total).tangent;
++    let turn = angle_between(&ta, &tm) + angle_between(&tm, &tb);
++    if (b - a > step || turn > max_turn) && (b - a) > 1e-14 * total {
++        subdivide_piece(path, a, mid, step, max_turn, joints, total, depth + 1, out);
++        subdivide_piece(path, mid, b, step, max_turn, joints, total, depth + 1, out);
++    } else {
++        out.push(b);
++    }
++}
++
++fn lp_feasible(r: &Row, u: f64, x: f64) -> bool {
++    let lhs = r.a * u + r.b * x;
++    let p_inf = u.abs().max(x.abs());
++    let scale = r.c.abs() + (r.a.abs() + r.b.abs()) * p_inf + 1e-12;
++    lhs <= r.c + 1e-9 * scale
++}
++
++/// Minimise (or maximise) `x` over the bounded 2-D polytope
++/// `rows: a·u + b·x ≤ c` by vertex enumeration (spec §9.3).
++fn lp_extreme_x(rows: &[Row], maximize: bool) -> Option<f64> {
++    let n = rows.len();
++    let mut best: Option<f64> = None;
++    {
++        let mut consider = |u: f64, x: f64| {
++            if !(u.is_finite() && x.is_finite()) {
++                return;
++            }
++            if !rows.iter().all(|r| lp_feasible(r, u, x)) {
++                return;
++            }
++            match best {
++                None => best = Some(x),
++                Some(b) => {
++                    if maximize {
++                        if x > b {
++                            best = Some(x);
++                        }
++                    } else if x < b {
++                        best = Some(x);
++                    }
++                }
++            }
++        };
++        consider(0.0, 0.0);
++        for i in 0..n {
++            for j in (i + 1)..n {
++                let det = rows[i].a * rows[j].b - rows[j].a * rows[i].b;
++                let ni = m_sqrt(rows[i].a * rows[i].a + rows[i].b * rows[i].b);
++                let nj = m_sqrt(rows[j].a * rows[j].a + rows[j].b * rows[j].b);
++                if det.abs() <= 1e-13 * ni * nj {
++                    continue;
++                }
++                let u = (rows[i].c * rows[j].b - rows[j].c * rows[i].b) / det;
++                let x = (rows[i].a * rows[j].c - rows[j].a * rows[i].c) / det;
++                consider(u, x);
++            }
++        }
++    }
++    best
++}
++
++struct GridPlan {
++    x: Vec<f64>,
++    u: Vec<f64>,
++    ksets: Vec<(f64, f64)>,
++    corners: Vec<bool>,
++    omega: Vec<Vec<Row>>,
++}
++
++#[allow(clippy::too_many_arguments)]
++fn plan_on_grid<const D: usize, P: FeedPath<D> + ?Sized>(
++    path: &P,
++    limits: &Limits<D>,
++    options: &PlanOptions,
++    grid: &[f64],
++    joints: &[Joint],
++    total: f64,
++    x_start: f64,
++    x_end: f64,
++) -> Result<GridPlan> {
++    let n = grid.len() - 1;
++    let mut omega: Vec<Vec<Row>> = Vec::with_capacity(n);
++    for i in 0..n {
++        let d = grid[i + 1] - grid[i];
++        let g0 = geometry_at_s(path, grid[i], false, joints, total);
++        let g1 = geometry_at_s(path, grid[i + 1], true, joints, total);
++        let mut rows = geometry_rows(&g0, limits);
++        rows.extend(end_rows(&geometry_rows(&g1, limits), d));
++        omega.push(rows);
++    }
++    // Corner knots: a joint whose one-sided tangents turn by more than
++    // corner_angle forces speed zero there (§9.3).
++    let mut corners = alloc::vec![false; grid.len()];
++    let tol_s = 1e-9 * total.max(1e-12);
++    for j in joints {
++        let tb = path.geometry(j.before).tangent;
++        let ta = path.geometry(j.after).tangent;
++        if angle_between(&tb, &ta) > options.corner_angle {
++            if let Some(k) = grid.iter().position(|g| (g - j.s).abs() <= tol_s) {
++                corners[k] = true;
++            }
++        }
++    }
++    // Backward pass: controllable sets K_i = [min x, max x].
++    let mut ksets = alloc::vec![(0.0_f64, 0.0_f64); n + 1];
++    ksets[n] = (x_end, x_end);
++    for i in (0..n).rev() {
++        let d = grid[i + 1] - grid[i];
++        let (lo_n, hi_n) = ksets[i + 1];
++        let mut rows = omega[i].clone();
++        rows.push(Row {
++            a: 2.0 * d,
++            b: 1.0,
++            c: hi_n,
++            tag: None,
++        });
++        rows.push(Row {
++            a: -2.0 * d,
++            b: -1.0,
++            c: -lo_n,
++            tag: None,
++        });
++        let lo = lp_extreme_x(&rows, false).ok_or(Error::Infeasible {
++            what: "controllable set is empty",
++        })?;
++        let hi = lp_extreme_x(&rows, true).ok_or(Error::Infeasible {
++            what: "controllable set is empty",
++        })?;
++        let mut lo = lo.max(0.0);
++        let mut hi = hi.max(lo);
++        if corners[i] {
++            let t = 1e-9 * (hi + 1.0);
++            if lo > t {
++                return Err(Error::Infeasible {
++                    what: "corner knot cannot stop",
++                });
++            }
++            lo = 0.0;
++            hi = 0.0;
++        }
++        ksets[i] = (lo, hi);
++    }
++    // Forward pass: greedy maximum u on each interval.
++    let mut x = alloc::vec![0.0_f64; n + 1];
++    let mut u = alloc::vec![0.0_f64; n];
++    x[0] = x_start;
++    let (lo0, hi0) = ksets[0];
++    let t0 = 1e-9 * (hi0.abs().max(lo0.abs()) + 1.0);
++    if x[0] < lo0 - t0 || x[0] > hi0 + t0 {
++        return Err(Error::Infeasible {
++            what: "start speed is outside the feasible speed set",
++        });
++    }
++    for i in 0..n {
++        let d = grid[i + 1] - grid[i];
++        let xi = x[i];
++        let (lo_n, hi_n) = ksets[i + 1];
++        let mut umin = f64::NEG_INFINITY;
++        let mut umax = f64::INFINITY;
++        for r in &omega[i] {
++            let rhs = r.c - r.b * xi;
++            if r.a > 0.0 {
++                umax = umax.min(rhs / r.a);
++            } else if r.a < 0.0 {
++                umin = umin.max(rhs / r.a);
++            } else {
++                let tol = 1e-9 * (r.c.abs() + r.b.abs() * xi.abs() + 1e-12);
++                if r.b * xi > r.c + tol {
++                    return Err(Error::Infeasible {
++                        what: "constraint is violated at a grid knot",
++                    });
++                }
++            }
++        }
++        umax = umax.min((hi_n - xi) / (2.0 * d));
++        umin = umin.max((lo_n - xi) / (2.0 * d));
++        let scale = umax.abs().max(umin.abs()).max(1.0);
++        if umin > umax + 1e-9 * scale {
++            return Err(Error::Infeasible {
++                what: "no feasible acceleration on a grid interval",
++            });
++        }
++        let ui = umax;
++        u[i] = ui;
++        let xn = xi + 2.0 * d * ui;
++        let lo_cl = lo_n.min(hi_n);
++        let hi_cl = hi_n.max(lo_n);
++        x[i + 1] = xn.clamp(lo_cl, hi_cl).max(0.0);
++    }
++    Ok(GridPlan {
++        x,
++        u,
++        ksets,
++        corners,
++        omega,
++    })
++}
++
++#[allow(clippy::too_many_arguments)]
++fn verify_interval<const D: usize, P: FeedPath<D> + ?Sized>(
++    path: &P,
++    limits: &Limits<D>,
++    options: &PlanOptions,
++    grid: &[f64],
++    x: &[f64],
++    u: &[f64],
++    i: usize,
++    joints: &[Joint],
++    total: f64,
++) -> (f64, f64) {
++    let subs = options.verify_subsamples;
++    let a = grid[i];
++    let b = grid[i + 1];
++    let d = b - a;
++    let ui = u[i];
++    let xi = x[i];
++    let mut worst_v = 0.0_f64;
++    let mut worst_a = 0.0_f64;
++    for k in 0..=subs {
++        let frac = k as f64 / subs as f64;
++        let s = if k == subs { b } else { a + frac * d };
++        let geom = if k == 0 {
++            geometry_at_s(path, s, false, joints, total)
++        } else if k == subs {
++            geometry_at_s(path, s, true, joints, total)
++        } else {
++            path.geometry(path.locate(s, None))
++        };
++        let x_at = (xi + 2.0 * ui * (s - a)).max(0.0);
++        let v = m_sqrt(x_at);
++        let mut rv = v / limits.feed;
++        for j in 0..D {
++            let vj = limits.axis_velocity[j];
++            if vj.is_finite() {
++                let r = geom.tangent[j].abs() * v / vj;
++                if r > rv {
++                    rv = r;
++                }
++            }
++        }
++        let mut ra = 0.0_f64;
++        if let Some(at) = limits.tangential_accel {
++            let r = ui.abs() / at;
++            if r > ra {
++                ra = r;
++            }
++        }
++        for j in 0..D {
++            let aj = limits.axis_accel[j];
++            if aj.is_finite() {
++                let val = (geom.tangent[j] * ui + geom.curvature[j] * x_at).abs() / aj;
++                if val > ra {
++                    ra = val;
++                }
++            }
++        }
++        if rv > worst_v {
++            worst_v = rv;
++        }
++        if ra > worst_a {
++            worst_a = ra;
++        }
++    }
++    (worst_v, worst_a)
++}
++
++/// Binding of an interval (spec §9.4): downstream/deceleration first,
++/// then the first active own row in the order Feed, AxisVelocity(j
++/// ascending), TangentialAccel, AxisAccel(j ascending); none active is
++/// Downstream.
++fn binding_for_interval<const D: usize>(
++    rows: &[Row],
++    u: f64,
++    x: f64,
++    d: f64,
++    k_next: (f64, f64),
++    next_is_corner: bool,
++) -> Binding {
++    let x_end = x + 2.0 * d * u;
++    let active =
++        |lhs: f64, rhs: f64| -> bool { (rhs - lhs) <= 1e-9 * (rhs.abs() + lhs.abs() + 1e-12) };
++    if u < 0.0 && active(x_end, k_next.1) {
++        return if next_is_corner {
++            Binding::Stop
++        } else {
++            Binding::Downstream
++        };
++    }
++    let any_active = |tag: Binding| -> bool {
++        rows.iter()
++            .any(|r| r.tag == Some(tag) && active(r.a * u + r.b * x, r.c))
++    };
++    if any_active(Binding::Feed) {
++        return Binding::Feed;
++    }
++    for j in 0..D {
++        if any_active(Binding::AxisVelocity(j)) {
++            return Binding::AxisVelocity(j);
++        }
++    }
++    if any_active(Binding::TangentialAccel) {
++        return Binding::TangentialAccel;
++    }
++    for j in 0..D {
++        if any_active(Binding::AxisAccel(j)) {
++            return Binding::AxisAccel(j);
++        }
++    }
++    Binding::Downstream
++}
++
+ /// One interpolator output sample.
+ #[derive(Clone, Copy, Debug, PartialEq)]
+ pub struct Sample<const D: usize> {
+@@ -403,8 +1239,32 @@
+     /// unless `period` is finite and > 0 and `profile.length()` equals
+     /// `path.length()` within 1e-9 relative.
+     pub fn new(path: &'a P, profile: &'a Profile, period: f64) -> Result<Self> {
+-        let _ = (path, profile, period);
+-        todo!("0.2 spec §10.2")
++        if !(period.is_finite() && period > 0.0) {
++            return Err(Error::InvalidInput {
++                what: "interpolator period must be finite and > 0",
++            });
++        }
++        let len = path.length();
++        if !((profile.length() - len).abs() <= 1e-9 * len) {
++            return Err(Error::InvalidInput {
++                what: "profile length does not match path length",
++            });
++        }
++        let q = profile.duration() / period;
++        let rq = m_round(q);
++        let n = if (q - rq).abs() <= 1e-12 * q.max(1.0) {
++            rq.max(0.0) as u64
++        } else {
++            m_ceil(q).max(0.0) as u64
++        };
++        Ok(Interpolator {
++            path,
++            profile,
++            period,
++            next: 0,
++            last: n,
++            hint: None,
++        })
+     }
+ 
+     /// Total number of samples, `n + 1`.
+@@ -419,58 +1279,346 @@
+ {
+     type Item = Sample<D>;
+     fn next(&mut self) -> Option<Sample<D>> {
+-        let _ = (
+-            self.path,
+-            self.profile,
+-            self.period,
+-            self.next,
+-            &mut self.hint,
+-        );
+-        todo!("0.2 spec §10.2")
++        if self.next > self.last {
++            return None;
++        }
++        let k = self.next;
++        self.next += 1;
++        let t_k = (k as f64 * self.period).min(self.profile.duration());
++        let st = self.profile.state_at(t_k);
++        let loc = self.path.locate(st.s, self.hint);
++        self.hint = Some(loc);
++        let geom = self.path.geometry(loc);
++        let mut velocity = [0.0_f64; D];
++        let mut acceleration = [0.0_f64; D];
++        for j in 0..D {
++            velocity[j] = geom.tangent[j] * st.speed;
++            acceleration[j] = geom.tangent[j] * st.accel + geom.curvature[j] * st.speed * st.speed;
++        }
++        Some(Sample {
++            index: k,
++            t: t_k,
++            s: st.s,
++            speed: st.speed,
++            accel: st.accel,
++            location: loc,
++            point: geom.point,
++            velocity,
++            acceleration,
++        })
+     }
+ }
+ 
+-// FeedPath implementations (spec §9.2). Bodies are part of the build.
++// FeedPath implementations (spec §9.2).
+ mod impls {
+     use super::*;
++    use crate::curve::PhCurve;
++    use crate::geom::{Vec2, Vec3};
+     use crate::planar::{PlanarPhCubic, PlanarPhQuintic};
+     use crate::scalar::Float;
+     use crate::spatial::SpatialPhQuintic;
+     use crate::spline::PhSpline;
+ 
+-    macro_rules! stub_feedpath {
+-        ($ty:ty, $d:literal) => {
+-            impl<S: Float> FeedPath<$d> for $ty {
+-                fn length(&self) -> f64 {
+-                    todo!("0.2 spec §9.2")
+-                }
+-                fn validate(&self) -> Result<()> {
+-                    todo!("0.2 spec §9.2")
+-                }
+-                fn locate(&self, s: f64, hint: Option<Location>) -> Location {
+-                    let _ = (s, hint);
+-                    todo!("0.2 spec §9.2")
+-                }
+-                fn arc_length_at(&self, at: Location) -> f64 {
+-                    let _ = at;
+-                    todo!("0.2 spec §9.2")
+-                }
+-                fn geometry(&self, at: Location) -> PathGeometry<$d> {
+-                    let _ = at;
+-                    todo!("0.2 spec §9.2")
+-                }
+-                fn joints(&self) -> Vec<Joint> {
+-                    todo!("0.2 spec §9.2")
+-                }
+-                fn grid_hints(&self) -> Vec<f64> {
+-                    todo!("0.2 spec §9.2")
+-                }
++    fn sigma_f64<S: Float, C: PhCurve<S = S>>(c: &C) -> Vec<f64> {
++        c.speed_poly().coeffs().iter().map(|v| v.to_f64()).collect()
++    }
++
++    fn curve_validate<S: Float, C: PhCurve<S = S>>(c: &C) -> Result<()> {
++        validate_sigma_coeffs(&sigma_f64(c))
++    }
++
++    fn curve_length<S: Float, C: PhCurve<S = S>>(c: &C) -> f64 {
++        c.total_arc_length().to_f64()
++    }
++
++    fn curve_locate<S: Float, C: PhCurve<S = S>>(c: &C, s: f64) -> Location {
++        let total = c.total_arc_length().to_f64();
++        let sc = s.clamp(0.0, total);
++        let param = if sc <= 0.0 {
++            0.0
++        } else if sc >= total {
++            1.0
++        } else {
++            c.param_at_arclength(S::from_f64(sc))
++                .map(|v| v.to_f64())
++                .unwrap_or(0.5)
++        };
++        Location { segment: 0, param }
++    }
++
++    fn curve_arc_length_at<S: Float, C: PhCurve<S = S>>(c: &C, at: Location) -> f64 {
++        c.arc_length(S::from_f64(at.param)).to_f64()
++    }
++
++    fn planar_geometry<S, C>(c: &C, param: f64) -> PathGeometry<2>
++    where
++        S: Float,
++        C: PhCurve<S = S, Point = Vec2<S>>,
++    {
++        let t = S::from_f64(param);
++        let p = c.point(t.clone());
++        let d1 = c.deriv(t.clone());
++        let d2 = c.deriv2(t.clone());
++        let sg = c.speed(t).to_f64();
++        let d1a = [d1.x.to_f64(), d1.y.to_f64()];
++        let d2a = [d2.x.to_f64(), d2.y.to_f64()];
++        let s2 = sg * sg;
++        let s4 = s2 * s2;
++        let dot = d1a[0] * d2a[0] + d1a[1] * d2a[1];
++        PathGeometry {
++            point: [p.x.to_f64(), p.y.to_f64()],
++            tangent: [d1a[0] / sg, d1a[1] / sg],
++            curvature: [
++                (s2 * d2a[0] - dot * d1a[0]) / s4,
++                (s2 * d2a[1] - dot * d1a[1]) / s4,
++            ],
++        }
++    }
++
++    fn spatial_geometry<S, C>(c: &C, param: f64) -> PathGeometry<3>
++    where
++        S: Float,
++        C: PhCurve<S = S, Point = Vec3<S>>,
++    {
++        let t = S::from_f64(param);
++        let p = c.point(t.clone());
++        let d1 = c.deriv(t.clone());
++        let d2 = c.deriv2(t.clone());
++        let sg = c.speed(t).to_f64();
++        let d1a = [d1.x.to_f64(), d1.y.to_f64(), d1.z.to_f64()];
++        let d2a = [d2.x.to_f64(), d2.y.to_f64(), d2.z.to_f64()];
++        let s2 = sg * sg;
++        let s4 = s2 * s2;
++        let dot = d1a[0] * d2a[0] + d1a[1] * d2a[1] + d1a[2] * d2a[2];
++        let mut tangent = [0.0_f64; 3];
++        let mut curvature = [0.0_f64; 3];
++        for j in 0..3 {
++            tangent[j] = d1a[j] / sg;
++            curvature[j] = (s2 * d2a[j] - dot * d1a[j]) / s4;
++        }
++        PathGeometry {
++            point: [p.x.to_f64(), p.y.to_f64(), p.z.to_f64()],
++            tangent,
++            curvature,
++        }
++    }
++
++    fn spline_locate<C: PhCurve>(sp: &PhSpline<C>, s: f64, _hint: Option<Location>) -> Location
++    where
++        C::S: Float,
++    {
++        let total = sp.total_arc_length().to_f64();
++        let sc = s.clamp(0.0, total);
++        let n = sp.segments().len();
++        if n == 0 {
++            return Location {
++                segment: 0,
++                param: 0.0,
++            };
++        }
++        if sc <= 0.0 {
++            return Location {
++                segment: 0,
++                param: 0.0,
++            };
++        }
++        if sc >= total {
++            return Location {
++                segment: n - 1,
++                param: 1.0,
++            };
++        }
++        let cum = sp.cumulative_lengths();
++        let mut lo = 0usize;
++        let mut hi = n;
++        while lo + 1 < hi {
++            let mid = (lo + hi) / 2;
++            if cum[mid].to_f64() <= sc {
++                lo = mid;
++            } else {
++                hi = mid;
+             }
++        }
++        let k = lo.min(n - 1);
++        let c0 = cum[k].to_f64();
++        let c1 = cum[k + 1].to_f64();
++        let seg_len = c1 - c0;
++        let local = (sc - c0).clamp(0.0, seg_len.max(0.0));
++        let param = if local <= 0.0 {
++            0.0
++        } else if local >= seg_len {
++            1.0
++        } else {
++            sp.segments()[k]
++                .param_at_arclength(C::S::from_f64(local))
++                .map(|v| v.to_f64())
++                .unwrap_or(0.5)
+         };
++        Location { segment: k, param }
++    }
++
++    fn spline_arc_length_at<C: PhCurve>(sp: &PhSpline<C>, at: Location) -> f64
++    where
++        C::S: Float,
++    {
++        let cum = sp.cumulative_lengths();
++        let seg = &sp.segments()[at.segment];
++        cum[at.segment].to_f64() + seg.arc_length(C::S::from_f64(at.param)).to_f64()
++    }
++
++    fn spline_joints<C: PhCurve>(sp: &PhSpline<C>) -> Vec<Joint>
++    where
++        C::S: Float,
++    {
++        let cum = sp.cumulative_lengths();
++        let n = sp.segments().len();
++        let mut out = Vec::new();
++        for k in 1..n {
++            out.push(Joint {
++                s: cum[k].to_f64(),
++                before: Location {
++                    segment: k - 1,
++                    param: 1.0,
++                },
++                after: Location {
++                    segment: k,
++                    param: 0.0,
++                },
++            });
++        }
++        out
++    }
++
++    impl<S: Float> FeedPath<2> for PlanarPhQuintic<S> {
++        fn length(&self) -> f64 {
++            curve_length(self)
++        }
++        fn validate(&self) -> Result<()> {
++            curve_validate(self)
++        }
++        fn locate(&self, s: f64, _hint: Option<Location>) -> Location {
++            curve_locate(self, s)
++        }
++        fn arc_length_at(&self, at: Location) -> f64 {
++            curve_arc_length_at(self, at)
++        }
++        fn geometry(&self, at: Location) -> PathGeometry<2> {
++            planar_geometry(self, at.param)
++        }
++        fn grid_hints(&self) -> Vec<f64> {
++            self.curvature_extrema()
++                .into_iter()
++                .map(|t| self.arc_length(t).to_f64())
++                .collect()
++        }
++    }
++
++    impl<S: Float> FeedPath<2> for PlanarPhCubic<S> {
++        fn length(&self) -> f64 {
++            curve_length(self)
++        }
++        fn validate(&self) -> Result<()> {
++            curve_validate(self)
++        }
++        fn locate(&self, s: f64, _hint: Option<Location>) -> Location {
++            curve_locate(self, s)
++        }
++        fn arc_length_at(&self, at: Location) -> f64 {
++            curve_arc_length_at(self, at)
++        }
++        fn geometry(&self, at: Location) -> PathGeometry<2> {
++            planar_geometry(self, at.param)
++        }
++    }
++
++    impl<S: Float> FeedPath<3> for SpatialPhQuintic<S> {
++        fn length(&self) -> f64 {
++            curve_length(self)
++        }
++        fn validate(&self) -> Result<()> {
++            curve_validate(self)
++        }
++        fn locate(&self, s: f64, _hint: Option<Location>) -> Location {
++            curve_locate(self, s)
++        }
++        fn arc_length_at(&self, at: Location) -> f64 {
++            curve_arc_length_at(self, at)
++        }
++        fn geometry(&self, at: Location) -> PathGeometry<3> {
++            spatial_geometry(self, at.param)
++        }
++    }
++
++    impl<S: Float> FeedPath<2> for PhSpline<PlanarPhQuintic<S>> {
++        fn length(&self) -> f64 {
++            self.total_arc_length().to_f64()
++        }
++        fn validate(&self) -> Result<()> {
++            for seg in self.segments() {
++                FeedPath::<2>::validate(seg)?;
++            }
++            Ok(())
++        }
++        fn locate(&self, s: f64, hint: Option<Location>) -> Location {
++            spline_locate(self, s, hint)
++        }
++        fn arc_length_at(&self, at: Location) -> f64 {
++            spline_arc_length_at(self, at)
++        }
++        fn geometry(&self, at: Location) -> PathGeometry<2> {
++            let seg = &self.segments()[at.segment];
++            FeedPath::<2>::geometry(
++                seg,
++                Location {
++                    segment: 0,
++                    param: at.param,
++                },
++            )
++        }
++        fn joints(&self) -> Vec<Joint> {
++            spline_joints(self)
++        }
++        fn grid_hints(&self) -> Vec<f64> {
++            let cum = self.cumulative_lengths();
++            let mut out = Vec::new();
++            for (k, seg) in self.segments().iter().enumerate() {
++                let base = cum[k].to_f64();
++                for t in seg.curvature_extrema() {
++                    out.push(base + seg.arc_length(t).to_f64());
++                }
++            }
++            out
++        }
++    }
++
++    impl<S: Float> FeedPath<3> for PhSpline<SpatialPhQuintic<S>> {
++        fn length(&self) -> f64 {
++            self.total_arc_length().to_f64()
++        }
++        fn validate(&self) -> Result<()> {
++            for seg in self.segments() {
++                FeedPath::<3>::validate(seg)?;
++            }
++            Ok(())
++        }
++        fn locate(&self, s: f64, hint: Option<Location>) -> Location {
++            spline_locate(self, s, hint)
++        }
++        fn arc_length_at(&self, at: Location) -> f64 {
++            spline_arc_length_at(self, at)
++        }
++        fn geometry(&self, at: Location) -> PathGeometry<3> {
++            let seg = &self.segments()[at.segment];
++            FeedPath::<3>::geometry(
++                seg,
++                Location {
++                    segment: 0,
++                    param: at.param,
++                },
++            )
++        }
++        fn joints(&self) -> Vec<Joint> {
++            spline_joints(self)
++        }
+     }
+-    stub_feedpath!(PlanarPhQuintic<S>, 2);
+-    stub_feedpath!(PlanarPhCubic<S>, 2);
+-    stub_feedpath!(SpatialPhQuintic<S>, 3);
+-    stub_feedpath!(PhSpline<PlanarPhQuintic<S>>, 2);
+-    stub_feedpath!(PhSpline<SpatialPhQuintic<S>>, 3);
+ }
+diff -ru '--exclude=target' '--exclude=Cargo.lock' '--exclude=change.diff' /home/caseydigennaro/fleet-handoff/work/specs/pythagorean-hodograph-0.2/skeleton/src/offset.rs /tmp/ph-0.2-fix/src/offset.rs
+--- /home/caseydigennaro/fleet-handoff/work/specs/pythagorean-hodograph-0.2/skeleton/src/offset.rs	2026-12-28 17:05:57.000000000 -0900
++++ /tmp/ph-0.2-fix/src/offset.rs	2026-12-29 01:23:24.450397019 -0900
+@@ -9,6 +9,7 @@
+ 
+ use alloc::vec::Vec;
+ 
++use crate::error::Error;
+ use crate::geom::Vec2;
+ use crate::scalar::{Field, Real};
+ 
+@@ -30,8 +31,18 @@
+     /// lengths ≥ 1; [`crate::Error::InvalidInput`] otherwise, and if
+     /// every weight is zero).
+     pub fn from_homogeneous(homogeneous: Vec<Vec2<S>>, weights: Vec<S>) -> crate::Result<Self> {
+-        let _ = (homogeneous, weights);
+-        todo!("0.2 spec §5")
++        if homogeneous.is_empty()
++            || homogeneous.len() != weights.len()
++            || weights.iter().all(|w| w.is_zero())
++        {
++            return Err(Error::InvalidInput {
++                what: "homogeneous points and weights must be non-empty, of equal length, and not all zero",
++            });
++        }
++        Ok(RationalBezier2 {
++            homogeneous,
++            weights,
++        })
+     }
+ 
+     /// Degree (number of control points − 1).
+@@ -52,21 +63,48 @@
+     /// The Euclidean control points `P_k = Q_k / W_k`, or `None` if
+     /// some weight is zero.
+     pub fn control_points(&self) -> Option<Vec<Vec2<S>>> {
+-        todo!("0.2 spec §5")
++        let mut out = Vec::with_capacity(self.weights.len());
++        for (q, w) in self.homogeneous.iter().zip(self.weights.iter()) {
++            if w.is_zero() {
++                return None;
++            }
++            out.push(q.clone() / w.clone());
++        }
++        Some(out)
+     }
+ 
+     /// The point at `t`: homogeneous de Casteljau, one division. Exact
+     /// over `Rational`. Panics only if the weight function vanishes at
+     /// `t` (for an offset, iff σ(t) = 0).
+     pub fn point(&self, t: S) -> Vec2<S> {
+-        let _ = t;
+-        todo!("0.2 spec §5")
++        let n = self.weights.len();
++        let u = S::one() - t.clone();
++        let mut q = self.homogeneous.clone();
++        let mut w = self.weights.clone();
++        for r in 1..n {
++            for i in 0..(n - r) {
++                q[i] = q[i].clone() * u.clone() + q[i + 1].clone() * t.clone();
++                w[i] = w[i].clone() * u.clone() + w[i + 1].clone() * t.clone();
++            }
++        }
++        assert!(
++            !w[0].is_zero(),
++            "rational Bézier weight vanishes at the queried parameter"
++        );
++        q[0].clone() / w[0].clone()
+     }
+ 
+     /// The weight function `Σ W_k B_k(t)` at `t` (σ(t) for an offset).
+     pub fn weight_at(&self, t: S) -> S {
+-        let _ = t;
+-        todo!("0.2 spec §5")
++        let n = self.weights.len();
++        let u = S::one() - t.clone();
++        let mut w = self.weights.clone();
++        for r in 1..n {
++            for i in 0..(n - r) {
++                w[i] = w[i].clone() * u.clone() + w[i + 1].clone() * t.clone();
++            }
++        }
++        w[0].clone()
+     }
+ }
+ 
+diff -ru '--exclude=target' '--exclude=Cargo.lock' '--exclude=change.diff' /home/caseydigennaro/fleet-handoff/work/specs/pythagorean-hodograph-0.2/skeleton/src/planar.rs /tmp/ph-0.2-fix/src/planar.rs
+--- /home/caseydigennaro/fleet-handoff/work/specs/pythagorean-hodograph-0.2/skeleton/src/planar.rs	2026-12-28 17:05:57.000000000 -0900
++++ /tmp/ph-0.2-fix/src/planar.rs	2026-12-29 01:27:59.676867029 -0900
+@@ -86,6 +86,342 @@
+ }
+ 
+ // ---------------------------------------------------------------------------
++// §3.2 closed forms: power-basis helpers, roots, turning angle
++// ---------------------------------------------------------------------------
++
++/// Power-basis coefficients `(c0, c1, c2)` of a pre-image given in
++/// Bernstein form (`w(ξ) = c0 + c1 ξ + c2 ξ²`). A linear pre-image
++/// (cubic curve, two coefficients) pads `c2 = 0`.
++fn preimage_power<S: Real>(w: &[Cx<S>]) -> (Cx<S>, Cx<S>, Cx<S>) {
++    let two = S::one() + S::one();
++    if w.len() >= 3 {
++        let c0 = w[0].clone();
++        let c1 = (w[1].clone() - w[0].clone()) * two.clone();
++        let c2 = w[0].clone() - w[1].clone() * two + w[2].clone();
++        (c0, c1, c2)
++    } else {
++        let c0 = w[0].clone();
++        let c1 = w[1].clone() - w[0].clone();
++        (c0, c1, Cx::zero())
++    }
++}
++
++/// Power-basis coefficients of the curvature numerator
++/// `g(ξ) = Im(conj(w(ξ)) · w′(ξ))`, a real polynomial of degree ≤ 2
++/// (spec §3.2): `[g0, g1, g2]`.
++fn curvature_g_power<S: Real>(w: &[Cx<S>]) -> [S; 3] {
++    let (c0, c1, c2) = preimage_power(w);
++    let two_c2 = c2.clone() * (S::one() + S::one());
++    let p0 = c0.clone().conj() * c1.clone();
++    let p1 = c0.clone().conj() * two_c2.clone() + c1.clone().conj() * c1.clone();
++    let p2 = c1.clone().conj() * two_c2 + c2.clone().conj() * c1;
++    [p0.im, p1.im, p2.im]
++}
++
++/// Non-real roots of the pre-image `w` (spec §3.2): the roots are
++/// computed with the stable quadratic formula `q = −(c1 + sgn·√(c1² −
++/// 4c2c0))/2` (sign chosen so `Re(conj(c1)·√·) ≥ 0`), `z1 = q/c2`,
++/// `z2 = c0/q`. A real root (`Im z = 0`) is a stationary point whose
++/// tangent angle jumps by a multiple of 2π and is dropped.
++fn preimage_nonreal_roots<S: Float>(w: &[Cx<S>]) -> alloc::vec::Vec<Cx<S>> {
++    let (c0, c1, c2) = preimage_power(w);
++    let mut out = alloc::vec::Vec::new();
++    if c2.clone().norm_sq().is_zero() {
++        // Degree lowered to one (or a constant, with no roots).
++        if c1.clone().norm_sq().is_zero() {
++            return out;
++        }
++        out.push((-c0) / c1);
++    } else {
++        let disc = c1.clone() * c1.clone() - c0.clone() * c2.clone() * S::from_i64(4);
++        let s = csqrt(disc);
++        let dot = c1.clone().conj() * s.clone();
++        let s = if dot.re < S::zero() { -s } else { s };
++        let q = -(c1.clone() + s) * S::from_ratio(1, 2);
++        if !q.clone().norm_sq().is_zero() {
++            out.push(q.clone() / c2.clone());
++            out.push(c0.clone() / q);
++        }
++    }
++    out.retain(|z| !z.im.is_zero());
++    out
++}
++
++/// `arg w(ξ)` up to the constant `arg c`: the sum of
++/// `atan2(−Im z_j, ξ − Re z_j)` over the non-real roots (spec §3.2).
++fn root_angle_sum<S: Float>(roots: &[Cx<S>], t: S) -> S {
++    let mut acc = S::zero();
++    for z in roots {
++        acc = acc + (-z.im.clone()).atan2(t.clone() - z.re.clone());
++    }
++    acc
++}
++
++/// Absolute rotation index from the pre-image roots:
++/// `R_abs = (1/2π)·Σ|θ(b) − θ(a)|` over the pieces `[a, b]` of
++/// `{0, inflections…, 1}`, where `θ = 2·[arg c + Σ_j atan2(…)]`
++/// (spec §3.2). The constant `arg c` cancels in differences.
++fn absolute_rotation_from_roots<S: Float>(roots: &[Cx<S>], inflections: &[S]) -> S {
++    if roots.is_empty() {
++        return S::zero();
++    }
++    let mut pts = alloc::vec::Vec::with_capacity(inflections.len() + 2);
++    pts.push(S::zero());
++    for t in inflections {
++        pts.push(t.clone());
++    }
++    pts.push(S::one());
++    let mut total = S::zero();
++    for w in pts.windows(2) {
++        let a = root_angle_sum(roots, w[0].clone());
++        let b = root_angle_sum(roots, w[1].clone());
++        total = total + (b - a).abs();
++    }
++    total * S::from_f64(2.0) / S::from_f64(core::f64::consts::TAU)
++}
++
++/// Real roots in the open interval (0, 1) of the quadratic
++/// `g0 + g1 ξ + g2 ξ²`, increasing (closed form, spec §3.2).
++fn quadratic_roots_open_unit<S: Float>(g0: S, g1: S, g2: S) -> alloc::vec::Vec<S> {
++    let zero = S::zero();
++    let one = S::one();
++    let scale = g0.clone().abs().max(g1.clone().abs()).max(g2.clone().abs());
++    let mut roots = alloc::vec::Vec::new();
++    if scale.is_zero() || !scale.to_f64().is_finite() {
++        return roots;
++    }
++    let g0 = g0 / scale.clone();
++    let g1 = g1 / scale.clone();
++    let g2 = g2 / scale;
++    let tiny = S::from_f64(1e-14);
++    let two = one.clone() + one.clone();
++    if g2.clone().abs() <= tiny {
++        if g1.clone().abs() > tiny {
++            roots.push(-g0 / g1);
++        }
++    } else {
++        let disc = g1.clone() * g1.clone() - (two.clone() + two.clone()) * g2.clone() * g0.clone();
++        if disc >= zero.clone() {
++            let sq = disc.sqrt();
++            if sq.is_zero() {
++                roots.push(-g1 / (two * g2));
++            } else {
++                let q = -(g1.clone() + if g1 >= zero.clone() { sq } else { -sq }) / two;
++                roots.push(q.clone() / g2.clone());
++                roots.push(g0 / q);
++            }
++        }
++    }
++    roots.retain(|r| *r > S::zero() && *r < S::one());
++    roots.sort_by(|a, b| a.partial_cmp(b).unwrap_or(core::cmp::Ordering::Equal));
++    let tol = S::from_f64(1e-12);
++    let mut out: alloc::vec::Vec<S> = alloc::vec::Vec::new();
++    for r in roots {
++        if out
++            .last()
++            .map_or(true, |p| (r.clone() - p.clone()).abs() > tol)
++        {
++            out.push(r);
++        }
++    }
++    out
++}
++
++/// Power-basis coefficients of a scalar polynomial in Bernstein form.
++fn bern_to_power_real<S: Real>(b: &[S]) -> alloc::vec::Vec<S> {
++    let n = b.len() - 1;
++    let mut out = alloc::vec::Vec::with_capacity(n + 1);
++    for _ in 0..=n {
++        out.push(S::zero());
++    }
++    for (i, bi) in b.iter().enumerate() {
++        for k in 0..=(n - i) {
++            let j = i + k;
++            let mut coeff =
++                S::from_i64(crate::bern::binom(n, i)) * S::from_i64(crate::bern::binom(n - i, k));
++            if k % 2 == 1 {
++                coeff = -coeff;
++            }
++            out[j] = out[j].clone() + bi.clone() * coeff;
++        }
++    }
++    out
++}
++
++fn fpoly_mul(a: &[f64], b: &[f64]) -> alloc::vec::Vec<f64> {
++    if a.is_empty() || b.is_empty() {
++        return alloc::vec::Vec::new();
++    }
++    let mut out = alloc::vec![0.0_f64; a.len() + b.len() - 1];
++    for (i, ai) in a.iter().enumerate() {
++        for (j, bj) in b.iter().enumerate() {
++            out[i + j] += ai * bj;
++        }
++    }
++    out
++}
++
++fn fpoly_eval(a: &[f64], t: f64) -> f64 {
++    let mut v = 0.0_f64;
++    for c in a.iter().rev() {
++        v = v * t + c;
++    }
++    v
++}
++
++fn fpoly_trim(a: &[f64]) -> alloc::vec::Vec<f64> {
++    let scale = a.iter().fold(0.0_f64, |m, c| m.max(c.abs()));
++    if scale == 0.0 || !scale.is_finite() {
++        return alloc::vec![0.0_f64];
++    }
++    let mut out: alloc::vec::Vec<f64> = a.iter().map(|c| c / scale).collect();
++    while out.len() > 1 && out[out.len() - 1].abs() <= 1e-14 {
++        out.pop();
++    }
++    out
++}
++
++/// Real roots of a power-basis polynomial in the open interval (0, 1),
++/// increasing, by derivative-root partitioning and bisection (spec
++/// §3.2's robust isolator; degree ≤ 5 here). Simple roots are bracketed
++/// by sign changes; a double (tangential) root sits at a critical point
++/// of the polynomial and is reported once.
++pub(crate) fn fpoly_roots_open_unit(a_in: &[f64]) -> alloc::vec::Vec<f64> {
++    let a = fpoly_trim(a_in);
++    let n = a.len() - 1;
++    if n == 0 {
++        return alloc::vec::Vec::new();
++    }
++    if n == 1 {
++        let r = -a[0] / a[1];
++        return if r > 0.0 && r < 1.0 {
++            alloc::vec![r]
++        } else {
++            alloc::vec::Vec::new()
++        };
++    }
++    let d: alloc::vec::Vec<f64> = (1..a.len()).map(|i| a[i] * i as f64).collect();
++    let crit = fpoly_roots_open_unit(&d);
++    let mut pts = alloc::vec::Vec::with_capacity(crit.len() + 2);
++    pts.push(0.0);
++    pts.extend(crit.iter().cloned());
++    pts.push(1.0);
++    let mut roots = alloc::vec::Vec::new();
++    for w in pts.windows(2) {
++        let (l, r) = (w[0], w[1]);
++        if !(r > l) {
++            continue;
++        }
++        let fl = fpoly_eval(&a, l);
++        let fr = fpoly_eval(&a, r);
++        if fl == 0.0 {
++            if l > 0.0 && l < 1.0 {
++                roots.push(l);
++            }
++        } else if fr == 0.0 {
++            if r > 0.0 && r < 1.0 {
++                roots.push(r);
++            }
++        } else if (fl < 0.0) != (fr < 0.0) {
++            let (mut lo, mut hi, mut flo) = (l, r, fl);
++            for _ in 0..200 {
++                let mid = 0.5 * (lo + hi);
++                if mid == lo || mid == hi {
++                    break;
++                }
++                let fm = fpoly_eval(&a, mid);
++                if fm == 0.0 {
++                    lo = mid;
++                    hi = mid;
++                    break;
++                }
++                if (flo < 0.0) != (fm < 0.0) {
++                    hi = mid;
++                } else {
++                    lo = mid;
++                    flo = fm;
++                }
++                if hi - lo <= 1e-15 {
++                    break;
++                }
++            }
++            roots.push(0.5 * (lo + hi));
++        }
++    }
++    // A tangential interior root is a critical point where p ≈ 0.
++    for c in &crit {
++        if fpoly_eval(&a, *c).abs() <= 1e-12 && !roots.iter().any(|r| (r - *c).abs() <= 1e-7) {
++            roots.push(*c);
++        }
++    }
++    roots.sort_by(|x, y| x.partial_cmp(y).unwrap_or(core::cmp::Ordering::Equal));
++    let mut out: alloc::vec::Vec<f64> = alloc::vec::Vec::new();
++    for r in roots {
++        if r > 0.0 && r < 1.0 && out.last().map_or(true, |p: &f64| (r - *p).abs() > 1e-9) {
++            out.push(r);
++        }
++    }
++    out
++}
++
++/// Bernstein product of two coefficient slices: degree `m + n`, length
++/// `m + n + 1`. Field operations only (exact over `Rational`).
++fn bern_product<S: Real, T>(a: &[S], b: &[T]) -> alloc::vec::Vec<T>
++where
++    T: Clone + core::ops::Add<Output = T> + core::ops::Mul<S, Output = T>,
++{
++    let m = a.len() - 1;
++    let n = b.len() - 1;
++    let deg = m + n;
++    let mut out = alloc::vec::Vec::with_capacity(deg + 1);
++    for k in 0..=deg {
++        let lo = k.saturating_sub(n);
++        let hi = k.min(m);
++        let mut acc = b[0].clone() * S::zero();
++        for i in lo..=hi {
++            let j = k - i;
++            let w = S::from_i64(crate::bern::binom(m, i)) * S::from_i64(crate::bern::binom(n, j))
++                / S::from_i64(crate::bern::binom(deg, k));
++            acc = acc + b[j].clone() * (a[i].clone() * w);
++        }
++        out.push(acc);
++    }
++    out
++}
++
++/// Elevate a Bernstein coefficient slice from its degree to `to_deg`
++/// by repeated single-degree elevation (exact over `Rational`).
++fn bern_elevate<S: Real, T>(a: &[T], to_deg: usize) -> alloc::vec::Vec<T>
++where
++    T: Clone + core::ops::Add<Output = T> + core::ops::Mul<S, Output = T>,
++{
++    let mut cur: alloc::vec::Vec<T> = a.to_vec();
++    let mut d = cur.len() - 1;
++    while d < to_deg {
++        let nd = d + 1;
++        let mut next = alloc::vec::Vec::with_capacity(nd + 1);
++        for k in 0..=nd {
++            let kf = S::from_i64(k as i64) / S::from_i64(nd as i64);
++            let mut val: Option<T> = None;
++            if k <= d {
++                val = Some(cur[k].clone() * (S::one() - kf.clone()));
++            }
++            if k >= 1 {
++                let term = cur[k - 1].clone() * kf;
++                val = Some(match val {
++                    Some(v) => v + term,
++                    None => term,
++                });
++            }
++            next.push(val.expect("elevation coefficient has a contributor"));
++        }
++        cur = next;
++        d = nd;
++    }
++    cur
++}
++
++// ---------------------------------------------------------------------------
+ // Quintic
+ // ---------------------------------------------------------------------------
+ 
+@@ -161,14 +497,19 @@
+         ]
+     }
+ 
+-    fn solution(&self, branch: u8, energy: Option<f64>) -> Solution<Self> {
++    fn solution(
++        &self,
++        branch: u8,
++        energy: Option<f64>,
++        abs_rotation: Option<f64>,
++    ) -> Solution<Self> {
+         Solution {
+             curve: self.clone(),
+             branch,
+             arc_length: self.total_arc_length(),
+             bending_j: bending_j_planar(&self.hod),
+             bending_energy: energy,
+-            abs_rotation: None, // TODO(0.2 §3.3)
++            abs_rotation,
+             residual: None,
+         }
+     }
+@@ -202,35 +543,51 @@
+         p1: Vec2<S>,
+         d1: Vec2<S>,
+     ) -> Result<SolutionSet<Self>> {
+-        // TODO(0.2 §3.1): replace this 0.1 body with the canonical,
+-        // similarity-invariant labelling (normalise by ρ, principal roots,
+-        // index = 2·[s2 = −1] + [sr = −1]) and fill `abs_rotation` (§3.2).
++        // Canonical, similarity-invariant branch labels (spec §3.1):
++        // normalise by ρ = Δp (else d0 + d1, else d0), take principal
++        // roots, and index branches by 2·[s2 = −1] + [sr = −1].
+         if d0.clone().norm_sq().is_zero() || d1.clone().norm_sq().is_zero() {
+             return Err(Error::ZeroDerivative);
+         }
++        let one = S::one();
+         let dpv = p1.clone() - p0.clone();
+         let dp = Cx::new(dpv.x, dpv.y);
+-        let w0 = csqrt(Cx::new(d0.x, d0.y));
+-        let w2p = csqrt(Cx::new(d1.x, d1.y));
+-        // Quadratic for w1: A w1^2 + B w1 + C = 0 with
+-        // A = 2/15, B = (w0 + w2)/5,
+-        // C = (w0^2 + w2^2)/5 + w0 w2/15 - ΔP.
+-        let a = S::from_ratio(2, 15);
++        let d0c = Cx::new(d0.x, d0.y);
++        let d1c = Cx::new(d1.x, d1.y);
++        let sum = d0c.clone() + d1c.clone();
++        let rho = if !dp.clone().norm_sq().is_zero() {
++            dp.clone()
++        } else if !sum.clone().norm_sq().is_zero() {
++            sum
++        } else {
++            d0c.clone()
++        };
++        let big_d0 = d0c / rho.clone();
++        let big_d1 = d1c / rho.clone();
++        let big_p = dp / rho.clone();
++        let w0h = csqrt(big_d0.clone());
++        let w2h_base = csqrt(big_d1.clone());
++        let sqrt_rho = csqrt(rho);
+         let mut set = SolutionSet::new();
+         let mut branch = 0u8;
+-        for w2sign in [S::one(), -S::one()] {
+-            let w2 = w2p.clone() * w2sign;
+-            let b = (w0.clone() + w2.clone()) / S::from_i64(5);
+-            let c = (w0.clone() * w0.clone() + w2.clone() * w2.clone()) / S::from_i64(5)
+-                + w0.clone() * w2.clone() / S::from_i64(15)
+-                - dp.clone();
+-            let disc = csqrt(b.clone() * b.clone() - c * (a.clone() * S::from_i64(4)));
+-            for root_sign in [S::one(), -S::one()] {
+-                let w1 =
+-                    (-b.clone() + disc.clone() * root_sign) / (a.clone() * (S::one() + S::one()));
+-                let curve = Self::from_preimage(p0.clone(), [w0.clone(), w1, w2.clone()])?;
++        for s2 in [one.clone(), -one.clone()] {
++            let w2h = w2h_base.clone() * s2;
++            // R = 120 P − 15 (D0 + D1) + 10 ŵ0 ŵ2.
++            let r_big = big_p.clone() * S::from_i64(120)
++                - (big_d0.clone() + big_d1.clone()) * S::from_i64(15)
++                + w0h.clone() * w2h.clone() * S::from_i64(10);
++            let sqrt_r = csqrt(r_big);
++            for sr in [one.clone(), -one.clone()] {
++                // ŵ1 = −¾(ŵ0 + ŵ2) + ¼·sr·√R.
++                let w1h = (w0h.clone() + w2h.clone()) * S::from_ratio(-3, 4)
++                    + sqrt_r.clone() * sr * S::from_ratio(1, 4);
++                let w0 = sqrt_rho.clone() * w0h.clone();
++                let w1 = sqrt_rho.clone() * w1h;
++                let w2 = sqrt_rho.clone() * w2h.clone();
++                let curve = Self::from_preimage(p0.clone(), [w0, w1, w2])?;
+                 let energy = bending_energy_planar(&curve);
+-                set.push(curve.solution(branch, Some(energy)));
++                let abs_rotation = curve.absolute_rotation().to_f64();
++                set.push(curve.solution(branch, Some(energy), Some(abs_rotation)));
+                 branch += 1;
+             }
+         }
+@@ -310,7 +667,9 @@
+     /// `|θ(b) − θ(a)|` over the pieces between consecutive
+     /// [`inflections`](Self::inflections). No quadrature. Always finite.
+     pub fn absolute_rotation(&self) -> S {
+-        todo!("0.2 spec §3.2")
++        let roots = preimage_nonreal_roots(self.preimage.coeffs());
++        let infl = self.inflections();
++        absolute_rotation_from_roots(&roots, &infl)
+     }
+ 
+     /// Parameters in the open interval (0, 1) where the curvature
+@@ -319,14 +678,37 @@
+     /// root of multiplicity two (tangency, no sign change) is still
+     /// listed once.
+     pub fn inflections(&self) -> alloc::vec::Vec<S> {
+-        todo!("0.2 spec §3.2")
++        let g = curvature_g_power(self.preimage.coeffs());
++        quadratic_roots_open_unit(g[0].clone(), g[1].clone(), g[2].clone())
+     }
+ 
+     /// Parameters in (0, 1) where `κ` has a local extremum: the real
+     /// roots of `g′σ − 2gσ′` (degree ≤ 5; κ = 2g/σ²), in increasing
+     /// order, found by robust real-root isolation (spec §3.2).
+     pub fn curvature_extrema(&self) -> alloc::vec::Vec<S> {
+-        todo!("0.2 spec §3.2")
++        // Real roots of h = g′σ − 2 g σ′ (κ = 2g/σ², spec §3.2).
++        let g_s = curvature_g_power(self.preimage.coeffs());
++        let g = [g_s[0].to_f64(), g_s[1].to_f64(), g_s[2].to_f64()];
++        let sigma: alloc::vec::Vec<f64> = bern_to_power_real(self.sigma.coeffs())
++            .into_iter()
++            .map(|v| v.to_f64())
++            .collect();
++        let dg = [g[1], 2.0 * g[2]];
++        let dsig: alloc::vec::Vec<f64> = (1..sigma.len()).map(|i| sigma[i] * i as f64).collect();
++        let a = fpoly_mul(&dg, &sigma);
++        let b = fpoly_mul(&g, &dsig);
++        let len = a.len().max(b.len());
++        let mut h = alloc::vec![0.0_f64; len];
++        for (i, v) in a.iter().enumerate() {
++            h[i] += *v;
++        }
++        for (i, v) in b.iter().enumerate() {
++            h[i] -= 2.0 * *v;
++        }
++        fpoly_roots_open_unit(&h)
++            .into_iter()
++            .map(S::from_f64)
++            .collect()
+     }
+ }
+ 
+@@ -336,8 +718,19 @@
+     /// degree 9: `r_d = r + d·perp(r′)/σ` with `perp(x, y) = (−y, x)`
+     /// (spec §5). Field operations only — exact over `Rational`.
+     pub fn offset(&self, d: S) -> RationalBezier2<S> {
+-        let _ = d;
+-        todo!("0.2 spec §5")
++        // Spec §5: r_d = (σ·r + d·perp(r′))/σ, numerator and denominator
++        // of degree 2n − 1 = 9 for the quintic.
++        let target = 9usize;
++        let sigma = self.sigma.coeffs();
++        let product = bern_product(sigma, self.ctrl.coeffs()); // σ·r, degree 9
++        let hod_elev = bern_elevate(self.hod.coeffs(), target); // r′, degree 9
++        let mut q = alloc::vec::Vec::with_capacity(target + 1);
++        for (k, prod) in product.into_iter().enumerate() {
++            let perp = hod_elev[k].clone().perp() * d.clone();
++            q.push(prod + perp);
++        }
++        let w = bern_elevate(sigma, target);
++        RationalBezier2::from_homogeneous(q, w).expect("offset has a valid homogeneous form")
+     }
+ }
+ 
+@@ -465,14 +858,20 @@
+         [c[0].clone(), c[1].clone(), c[2].clone(), c[3].clone()]
+     }
+ 
+-    fn solution(&self, branch: u8, residual: S, energy: Option<f64>) -> Solution<Self> {
++    fn solution(
++        &self,
++        branch: u8,
++        residual: S,
++        energy: Option<f64>,
++        abs_rotation: Option<f64>,
++    ) -> Solution<Self> {
+         Solution {
+             curve: self.clone(),
+             branch,
+             arc_length: self.total_arc_length(),
+             bending_j: bending_j_planar(&self.hod),
+             bending_energy: energy,
+-            abs_rotation: None, // TODO(0.2 §3.3)
++            abs_rotation,
+             residual: Some(residual),
+         }
+     }
+@@ -509,7 +908,8 @@
+             let implied = curve.control_points()[3].clone() - p0.clone();
+             let residual = (implied - dp.clone()).norm_sq().sqrt();
+             let energy = bending_energy_planar(&curve);
+-            set.push(curve.solution(branch, residual, Some(energy)));
++            let abs_rotation = curve.absolute_rotation().to_f64();
++            set.push(curve.solution(branch, residual, Some(energy), Some(abs_rotation)));
+         }
+         Ok(set)
+     }
+@@ -585,7 +985,9 @@
+     /// The absolute rotation index, closed form (as for the quintic;
+     /// `w` is linear so there is one root and no inflection).
+     pub fn absolute_rotation(&self) -> S {
+-        todo!("0.2 spec §3.2")
++        // w is linear: one root, g constant, no inflection.
++        let roots = preimage_nonreal_roots(self.preimage.coeffs());
++        absolute_rotation_from_roots(&roots, &[])
+     }
+ }
+ 
+@@ -593,8 +995,17 @@
+     /// The offset at signed distance `d` as an exact rational Bézier
+     /// curve of degree 5 (spec §5).
+     pub fn offset(&self, d: S) -> RationalBezier2<S> {
+-        let _ = d;
+-        todo!("0.2 spec §5")
++        let target = 5usize;
++        let sigma = self.sigma.coeffs();
++        let product = bern_product(sigma, self.ctrl.coeffs()); // σ·r, degree 5
++        let hod_elev = bern_elevate(self.hod.coeffs(), target); // r′, degree 5
++        let mut q = alloc::vec::Vec::with_capacity(target + 1);
++        for (k, prod) in product.into_iter().enumerate() {
++            let perp = hod_elev[k].clone().perp() * d.clone();
++            q.push(prod + perp);
++        }
++        let w = bern_elevate(sigma, target);
++        RationalBezier2::from_homogeneous(q, w).expect("offset has a valid homogeneous form")
+     }
+ }
+ 
+diff -ru '--exclude=target' '--exclude=Cargo.lock' '--exclude=change.diff' /home/caseydigennaro/fleet-handoff/work/specs/pythagorean-hodograph-0.2/skeleton/src/rational.rs /tmp/ph-0.2-fix/src/rational.rs
+--- /home/caseydigennaro/fleet-handoff/work/specs/pythagorean-hodograph-0.2/skeleton/src/rational.rs	2026-12-28 17:05:57.000000000 -0900
++++ /tmp/ph-0.2-fix/src/rational.rs	2026-12-29 01:30:33.080014891 -0900
+@@ -27,7 +27,7 @@
+ 
+ use num_bigint::{BigInt, BigUint, Sign};
+ use num_integer::Integer;
+-use num_traits::{One, Signed, Zero};
++use num_traits::{One, Signed, ToPrimitive, Zero};
+ 
+ use crate::scalar::{Field, Real};
+ 
+@@ -191,7 +191,97 @@
+     /// handled (spec §7.2). 0.1 truncated to 53 bits and returned NaN
+     /// when both parts exceeded ~1077 bits.
+     pub fn to_f64(&self) -> f64 {
+-        todo!("0.2 spec §7.2: scaled integer division with a sticky bit")
++        if self.num.is_zero() {
++            return 0.0;
++        }
++        let neg = self.num.sign() == Sign::Minus;
++        let n = self.num.magnitude().clone();
++        let d = self.den.magnitude().clone();
++        // Shift k so 2^k · |n| / d lies in [2^54, 2^56): the integer
++        // quotient then carries 55 or 56 significant bits, enough for
++        // a 53-bit significand plus a round bit.
++        let t = n.bits() as i64 - d.bits() as i64;
++        let mut k: i64 = 55 - t;
++        let q_int: BigUint;
++        let rem: BigUint;
++        loop {
++            let (num_s, den_s) = if k >= 0 {
++                (n.clone() << (k as usize), d.clone())
++            } else {
++                (n.clone(), d.clone() << ((-k) as usize))
++            };
++            let q = &num_s / &den_s;
++            let r = &num_s % &den_s;
++            let bl = q.bits();
++            if bl > 56 {
++                k -= 1;
++                continue;
++            }
++            if bl < 55 {
++                k += 1;
++                continue;
++            }
++            q_int = q;
++            rem = r;
++            break;
++        }
++        let sticky = !rem.is_zero();
++        let l = q_int.bits() as i64; // 55 or 56
++        let e0 = l - 1 - k;
++        let sign_bit: u64 = if neg { 1u64 << 63 } else { 0 };
++
++        if e0 < -1022 {
++            // Subnormal: round once at the subnormal grid, value / 2^-1074.
++            let sh = (k - 1074) as usize;
++            let denom_shift = BigUint::one() << sh;
++            let low = q_int.clone() % &denom_shift;
++            let base = q_int.clone() >> sh;
++            let half = BigUint::one() << (sh - 1);
++            let base_odd = (base.clone() & BigUint::one()) == BigUint::one();
++            let round_up = low > half || (low == half && (sticky || base_odd));
++            let r = if round_up {
++                base + BigUint::one()
++            } else {
++                base
++            };
++            if r.is_zero() {
++                return f64::from_bits(sign_bit);
++            }
++            let two52 = BigUint::one() << 52usize;
++            if r >= two52 {
++                // Rounded up to the smallest normal.
++                return f64::from_bits(sign_bit | (1u64 << 52));
++            }
++            let mant = r.to_u64().unwrap_or(0);
++            return f64::from_bits(sign_bit | mant);
++        }
++
++        // Normal: round the 55/56-bit quotient to 53 bits (ties to even,
++        // sticky breaking ties), handle a carry, then place the exponent.
++        let s_shift = (l - 53) as usize; // 2 or 3
++        let low_mask = (1u64 << s_shift) - 1;
++        let q_u = q_int.to_u64().unwrap_or(0);
++        let low = q_u & low_mask;
++        let mut base = q_u >> s_shift;
++        let half = 1u64 << (s_shift - 1);
++        let round_up = low > half || (low == half && (sticky || (base & 1) == 1));
++        if round_up {
++            base += 1;
++        }
++        let mut e = (s_shift as i64) - k + 52;
++        if base >= (1u64 << 53) {
++            base >>= 1;
++            e += 1;
++        }
++        if e > 1023 {
++            return f64::from_bits(sign_bit | 0x7ff0_0000_0000_0000);
++        }
++        if e < -1022 {
++            return f64::from_bits(sign_bit);
++        }
++        let exp_bits = ((e + 1023) as u64) << 52;
++        let mant = base - (1u64 << 52);
++        f64::from_bits(sign_bit | exp_bits | mant)
+     }
+ }
+ 
+@@ -220,6 +310,30 @@
+ #[cfg(not(feature = "std"))]
+ impl core::error::Error for ParseRationalError {}
+ 
++fn parse_uint_digits(s: &str) -> Option<BigUint> {
++    if s.is_empty() {
++        return None;
++    }
++    let mut n = BigUint::zero();
++    for ch in s.bytes() {
++        if !ch.is_ascii_digit() {
++            return None;
++        }
++        n = n * 10u32 + BigUint::from((ch - b'0') as u32);
++    }
++    Some(n)
++}
++
++fn signed_bigint(mag: BigUint, neg: bool) -> BigInt {
++    if mag.is_zero() {
++        BigInt::zero()
++    } else if neg {
++        BigInt::from_biguint(Sign::Minus, mag)
++    } else {
++        BigInt::from_biguint(Sign::Plus, mag)
++    }
++}
++
+ impl core::str::FromStr for Rational {
+     type Err = ParseRationalError;
+     /// Accepts, with optional leading `+`/`-` and no whitespace:
+@@ -229,8 +343,113 @@
+     /// converted exactly. Rejects empty strings, `"1/0"`, `"1/-2"`,
+     /// `"1.2/3"`, `"inf"`, `"nan"`, interior spaces (spec §7.1).
+     fn from_str(s: &str) -> core::result::Result<Self, Self::Err> {
+-        let _ = s;
+-        todo!("0.2 spec §7.1")
++        let err = |kind: &'static str| ParseRationalError { kind };
++        let bytes = s.as_bytes();
++        if bytes.is_empty() {
++            return Err(err("empty"));
++        }
++        let mut i = 0usize;
++        let mut neg = false;
++        match bytes[0] {
++            b'+' => i = 1,
++            b'-' => {
++                neg = true;
++                i = 1;
++            }
++            _ => {}
++        }
++        if i >= bytes.len() {
++            return Err(err("no digits"));
++        }
++        let int_start = i;
++        while i < bytes.len() && bytes[i].is_ascii_digit() {
++            i += 1;
++        }
++        let int_digits = &s[int_start..i];
++
++        if i < bytes.len() && bytes[i] == b'/' {
++            // Fraction: integer / unsigned digits.
++            if int_digits.is_empty() {
++                return Err(err("missing numerator"));
++            }
++            let rest = &s[i + 1..];
++            if rest.is_empty() || !rest.bytes().all(|c| c.is_ascii_digit()) {
++                return Err(err("bad denominator"));
++            }
++            let num = parse_uint_digits(int_digits).ok_or_else(|| err("bad numerator"))?;
++            let den = parse_uint_digits(rest).ok_or_else(|| err("bad denominator"))?;
++            if den.is_zero() {
++                return Err(err("zero denominator"));
++            }
++            return Rational::from_parts(
++                signed_bigint(num, neg),
++                BigInt::from_biguint(Sign::Plus, den),
++            )
++            .ok_or_else(|| err("zero denominator"));
++        }
++
++        // Decimal / integer with optional exponent.
++        let mut frac_digits: &str = "";
++        if i < bytes.len() && bytes[i] == b'.' {
++            i += 1;
++            let fs = i;
++            while i < bytes.len() && bytes[i].is_ascii_digit() {
++                i += 1;
++            }
++            frac_digits = &s[fs..i];
++        }
++        if int_digits.is_empty() && frac_digits.is_empty() {
++            return Err(err("no digits"));
++        }
++        let mut exp: i64 = 0;
++        if i < bytes.len() && (bytes[i] == b'e' || bytes[i] == b'E') {
++            i += 1;
++            let mut eneg = false;
++            if i < bytes.len() && (bytes[i] == b'+' || bytes[i] == b'-') {
++                eneg = bytes[i] == b'-';
++                i += 1;
++            }
++            let es = i;
++            while i < bytes.len() && bytes[i].is_ascii_digit() {
++                i += 1;
++            }
++            if i == es {
++                return Err(err("missing exponent digits"));
++            }
++            for ch in s[es..i].bytes() {
++                let d = (ch - b'0') as i64;
++                exp = exp
++                    .checked_mul(10)
++                    .and_then(|v| v.checked_add(d))
++                    .ok_or_else(|| err("exponent overflow"))?;
++            }
++            if eneg {
++                exp = -exp;
++            }
++        }
++        if i != bytes.len() {
++            return Err(err("unexpected characters"));
++        }
++
++        let mut mant = BigUint::zero();
++        for ch in int_digits.bytes().chain(frac_digits.bytes()) {
++            mant = mant * 10u32 + BigUint::from((ch - b'0') as u32);
++        }
++        let frac_len = frac_digits.len() as i64;
++        let shift = exp
++            .checked_sub(frac_len)
++            .ok_or_else(|| err("exponent overflow"))?;
++        let (mut num, mut den) = (mant, BigUint::one());
++        if shift >= 0 {
++            num = num * BigUint::from(10u32).pow(shift as u32);
++        } else {
++            den = BigUint::from(10u32).pow((-shift) as u32);
++        }
++        Rational::from_parts(
++            signed_bigint(num, neg),
++            BigInt::from_biguint(Sign::Plus, den),
++        )
++        .ok_or_else(|| err("zero denominator"))
+     }
+ }
+ 
+@@ -273,8 +492,8 @@
+     fn deserialize<D: serde::Deserializer<'de>>(
+         deserializer: D,
+     ) -> core::result::Result<Self, D::Error> {
+-        let _ = deserializer;
+-        todo!("0.2 spec §7.3")
++        let s = <alloc::string::String as serde::Deserialize>::deserialize(deserializer)?;
++        core::str::FromStr::from_str(&s).map_err(serde::de::Error::custom)
+     }
+ }
+ 
+diff -ru '--exclude=target' '--exclude=Cargo.lock' '--exclude=change.diff' /home/caseydigennaro/fleet-handoff/work/specs/pythagorean-hodograph-0.2/skeleton/src/scalar.rs /tmp/ph-0.2-fix/src/scalar.rs
+--- /home/caseydigennaro/fleet-handoff/work/specs/pythagorean-hodograph-0.2/skeleton/src/scalar.rs	2026-12-28 17:05:57.000000000 -0900
++++ /tmp/ph-0.2-fix/src/scalar.rs	2026-12-29 01:22:26.194721120 -0900
+@@ -60,6 +60,12 @@
+ pub trait Real: Field + PartialOrd {
+     /// Absolute value.
+     fn abs(self) -> Self;
++    /// Rounding allowance for floating scalars (8·ε); zero for exact
++    /// scalars, so identities checked with it must hold exactly over ℚ
++    /// while floats are accepted within their rounding (spec §6.1).
++    fn epsilon_allowance() -> Self {
++        Self::zero()
++    }
+     /// The smaller of two values.
+     fn min(self, other: Self) -> Self {
+         if self <= other {
+@@ -121,6 +127,9 @@
+             fn abs(self) -> Self {
+                 <$t>::abs(self)
+             }
++            fn epsilon_allowance() -> Self {
++                8.0 * <$t>::EPSILON
++            }
+         }
+     };
+ }
+diff -ru '--exclude=target' '--exclude=Cargo.lock' '--exclude=change.diff' /home/caseydigennaro/fleet-handoff/work/specs/pythagorean-hodograph-0.2/skeleton/src/spatial.rs /tmp/ph-0.2-fix/src/spatial.rs
+--- /home/caseydigennaro/fleet-handoff/work/specs/pythagorean-hodograph-0.2/skeleton/src/spatial.rs	2026-12-28 17:05:57.000000000 -0900
++++ /tmp/ph-0.2-fix/src/spatial.rs	2026-12-29 01:23:38.082321194 -0900
+@@ -204,14 +204,19 @@
+         self.preimage.eval(t).hopf()
+     }
+ 
+-    fn solution(&self, branch: u8, energy: Option<f64>) -> Solution<Self> {
++    fn solution(
++        &self,
++        branch: u8,
++        energy: Option<f64>,
++        abs_rotation: Option<f64>,
++    ) -> Solution<Self> {
+         Solution {
+             curve: self.clone(),
+             branch,
+             arc_length: self.total_arc_length(),
+             bending_j: bending_j_spatial(&self.hod),
+             bending_energy: energy,
+-            abs_rotation: None, // TODO(0.2 §3.3)
++            abs_rotation,
+             residual: None,
+         }
+     }
+@@ -316,7 +321,8 @@
+                     [q.clone() * a0, q.clone() * a1, q.clone() * a2],
+                 )?;
+                 let energy = bending_energy_spatial(&curve);
+-                set.push(curve.solution(branch, Some(energy)));
++                let abs_rotation = curve.absolute_rotation().to_f64();
++                set.push(curve.solution(branch, Some(energy), Some(abs_rotation)));
+                 branch += 1;
+             }
+         }
+@@ -408,8 +414,74 @@
+     /// points on the circle — Pythagorean triples — exist), within
+     /// `8·ε` for floats; otherwise [`Error::InvalidInput`].
+     pub fn gauge_rotated(&self, cos: S, sin: S) -> Result<Self> {
+-        let _ = (cos, sin);
+-        todo!("0.2 spec §6.1")
++        let one = S::one();
++        let norm = cos.clone() * cos.clone() + sin.clone() * sin.clone();
++        let diff = (norm - one).abs();
++        if diff > S::epsilon_allowance() {
++            return Err(Error::InvalidInput {
++                what: "gauge rotation requires cos² + sin² = 1",
++            });
++        }
++        // Right-multiply every pre-image coefficient by q = cos + sin·i.
++        // The hodograph (A q i q* A* = A i A*), speed and control
++        // points are unchanged; only the ERF normals rotate.
++        let q = Quat::new(cos, sin, S::zero(), S::zero());
++        let preimage = self.preimage.map(|a| a * q.clone());
++        Ok(SpatialPhQuintic {
++            preimage,
++            hod: self.hod.clone(),
++            sigma: self.sigma.clone(),
++            ctrl: self.ctrl.clone(),
++        })
++    }
++}
++
++/// 8-point Gauss–Legendre rule on one panel `[a, b]`.
++fn gauss8_panel(f: &dyn Fn(f64) -> f64, a: f64, b: f64) -> f64 {
++    const X: [f64; 4] = [
++        0.1834346424956498,
++        0.5255324099163290,
++        0.7966664774136267,
++        0.9602898564975363,
++    ];
++    const W: [f64; 4] = [
++        0.3626837833783620,
++        0.3137066458778873,
++        0.2223810344533745,
++        0.1012285362903763,
++    ];
++    let m = 0.5 * (a + b);
++    let h = 0.5 * (b - a);
++    let mut acc = 0.0_f64;
++    for i in 0..4 {
++        let dx = h * X[i];
++        acc += W[i] * (f(m - dx) + f(m + dx));
++    }
++    acc * h
++}
++
++/// Composite Gauss–Legendre quadrature over [0, 1], doubling the number
++/// of panels until two successive composites agree to 1e-12 relative.
++fn composite_gauss_legendre(f: &dyn Fn(f64) -> f64) -> f64 {
++    let mut panels = 16usize;
++    let mut prev = 0.0_f64;
++    let mut have_prev = false;
++    loop {
++        let mut acc = 0.0_f64;
++        for i in 0..panels {
++            let a = i as f64 / panels as f64;
++            let b = (i + 1) as f64 / panels as f64;
++            acc += gauss8_panel(f, a, b);
++        }
++        if have_prev && (acc - prev).abs() <= 1e-12 * (1.0 + acc.abs()) {
++            return acc;
++        }
++        prev = acc;
++        have_prev = true;
++        if panels >= 4096 {
++            return acc;
++        }
++        panels *= 2;
+     }
+ }
+ 
+@@ -419,7 +491,16 @@
+     /// quadrature with relative accuracy 1e-10 on smooth integrands
+     /// (spec §3.3).
+     pub fn absolute_rotation(&self) -> S {
+-        todo!("0.2 spec §3.3")
++        let f = |t: f64| -> f64 {
++            let tt = S::from_f64(t);
++            let d1 = self.deriv(tt.clone());
++            let d2 = self.deriv2(tt.clone());
++            let num = d1.cross(d2).norm_sq().sqrt().to_f64();
++            let sig = self.speed(tt).to_f64();
++            num / (sig * sig)
++        };
++        let total = composite_gauss_legendre(&f);
++        S::from_f64(total / core::f64::consts::TAU)
+     }
+ }
+ 
+diff -ru '--exclude=target' '--exclude=Cargo.lock' '--exclude=change.diff' /home/caseydigennaro/fleet-handoff/work/specs/pythagorean-hodograph-0.2/skeleton/src/spline.rs /tmp/ph-0.2-fix/src/spline.rs
+--- /home/caseydigennaro/fleet-handoff/work/specs/pythagorean-hodograph-0.2/skeleton/src/spline.rs	2026-12-28 17:05:57.000000000 -0900
++++ /tmp/ph-0.2-fix/src/spline.rs	2026-12-29 01:31:15.735778001 -0900
+@@ -83,6 +83,14 @@
+         &self.segments
+     }
+ 
++    /// Cumulative arc lengths at the breaks (`cumlen[0] = 0`,
++    /// `cumlen[k]` = total length of segments `0..k`). Crate-internal:
++    /// the feedrate `FeedPath` implementation locates by arc length.
++    #[allow(dead_code)] // read only by the `feedrate` FeedPath impls
++    pub(crate) fn cumulative_lengths(&self) -> &[C::S] {
++        &self.cumlen
++    }
++
+     /// Locate the segment and local parameter for global `u`.
+     fn locate(&self, u: C::S) -> (usize, C::S) {
+         let zero = C::S::zero();
+@@ -241,8 +249,8 @@
+     /// ```
+     pub fn catmull_rom_planar(points: &[Vec2<S>]) -> Result<Self> {
+         let data = catmull_rom_data(points);
+-        // TODO(0.2 §3.3): SelectionPolicy::default().
+-        Self::hermite_planar(&data, SelectionPolicy::MinBendingJ)
++        // Splines use the default selection policy (spec §3.3).
++        Self::hermite_planar(&data, SelectionPolicy::default())
+     }
+ 
+     /// Planar PH spline from C¹ Hermite data, choosing each
+@@ -298,8 +306,8 @@
+     /// ```
+     pub fn catmull_rom_spatial(points: &[Vec3<S>]) -> Result<Self> {
+         let data = catmull_rom_data(points);
+-        // TODO(0.2 §3.3): SelectionPolicy::default().
+-        Self::hermite_spatial(&data, SelectionPolicy::MinBendingJ)
++        // Splines use the default selection policy (spec §3.3).
++        Self::hermite_spatial(&data, SelectionPolicy::default())
+     }
+ 
+     /// Spatial PH spline from C¹ Hermite data, choosing each
+@@ -329,15 +337,25 @@
+             let (p1, d1) = w[1].clone();
+             segments.push(SpatialPhQuintic::hermite_c1_best(p0, d0, p1, d1, policy)?);
+         }
+-        // TODO(0.2 §6.2): sign alignment leaves a twist of up to several
+-        // degrees; align the gauge with gauge_rotated(cos φ, −sin φ).
+-        // Frame continuity: flip a segment's pre-image iff it
+-        // misaligns with the previous segment's end pre-image.
++        // Gauge alignment at C¹ joints (spec §6.2): with B = A₂^(k−1),
++        // C = A₀^(k) sharing a Hopf image, C = B·u for a unit u in
++        // span{1, i}. Compute u = B*·C / |B|², then replace segment k by
++        // gauge_rotated(cos φ, −sin φ) with φ = atan2(u.x, u.w), i.e.
++        // right-multiply by conj(u)/|u| so the new start is B. The ERF
++        // is continuous and every segment's geometry is unchanged.
+         for k in 1..segments.len() {
+-            let prev_end = segments[k - 1].preimage()[2].clone();
+-            let this_start = segments[k].preimage()[0].clone();
+-            if prev_end.dot(this_start) < S::zero() {
+-                segments[k] = segments[k].with_sign_flipped_preimage();
++            let b = segments[k - 1].preimage()[2].clone();
++            let c = segments[k].preimage()[0].clone();
++            let bnorm = b.clone().norm_sq();
++            if bnorm.is_zero() {
++                continue;
++            }
++            let u = (b.clone().conj() * c) / bnorm;
++            let unorm = (u.w.clone() * u.w.clone() + u.x.clone() * u.x.clone()).sqrt();
++            if unorm > S::zero() {
++                let cos = u.w / unorm.clone();
++                let sin = -(u.x / unorm);
++                segments[k] = segments[k].gauge_rotated(cos, sin)?;
+             }
+         }
+         let pts: Vec<Vec3<S>> = data.iter().map(|d| d.0.clone()).collect();

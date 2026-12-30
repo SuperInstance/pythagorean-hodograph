@@ -309,7 +309,7 @@ pub(crate) fn fpoly_roots_open_unit(a_in: &[f64]) -> alloc::vec::Vec<f64> {
     let mut roots = alloc::vec::Vec::new();
     for w in pts.windows(2) {
         let (l, r) = (w[0], w[1]);
-        if !(r > l) {
+        if r.partial_cmp(&l) != Some(core::cmp::Ordering::Greater) {
             continue;
         }
         let fl = fpoly_eval(&a, l);
@@ -378,11 +378,11 @@ where
         let lo = k.saturating_sub(n);
         let hi = k.min(m);
         let mut acc = b[0].clone() * S::zero();
-        for i in lo..=hi {
+        for (i, a_i) in a.iter().enumerate().take(hi + 1).skip(lo) {
             let j = k - i;
             let w = S::from_i64(crate::bern::binom(m, i)) * S::from_i64(crate::bern::binom(n, j))
                 / S::from_i64(crate::bern::binom(deg, k));
-            acc = acc + b[j].clone() * (a[i].clone() * w);
+            acc = acc + b[j].clone() * (a_i.clone() * w);
         }
         out.push(acc);
     }

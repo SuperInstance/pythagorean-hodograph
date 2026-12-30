@@ -89,11 +89,11 @@ fn a04_hermite_branches_match_reference_labels() {
             assert_eq!(sol.branch as usize, k, "case {ci}: branches in label order");
             let want = &h.branches[k];
             let got = sol.curve.control_points();
-            for i in 0..6 {
+            for (i, got_i) in got.iter().enumerate() {
                 assert!(
-                    dist2(&got[i], &v2(want.ctrl[i])) <= 1e-10 * scale,
+                    dist2(got_i, &v2(want.ctrl[i])) <= 1e-10 * scale,
                     "case {ci} branch {k} control point {i}: {:?} vs {:?}",
-                    got[i],
+                    got_i,
                     want.ctrl[i]
                 );
             }

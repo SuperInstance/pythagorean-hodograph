@@ -322,7 +322,7 @@ impl Profile {
         P: FeedPath<D> + ?Sized,
     {
         limits.validate()?;
-        if !(options.tolerance > 0.0) {
+        if options.tolerance.partial_cmp(&0.0) != Some(core::cmp::Ordering::Greater) {
             return Err(Error::InvalidInput {
                 what: "tolerance must be > 0",
             });
@@ -366,14 +366,14 @@ impl Profile {
             let mut worst_v = 0.0_f64;
             let mut worst_a = 0.0_f64;
             let mut split = alloc::vec![false; n];
-            for i in 0..n {
+            for (i, split_i) in split.iter_mut().enumerate() {
                 let (rv, ra) = verify_interval::<D, P>(
                     path, limits, options, &grid, &gp.x, &gp.u, i, &joints, total,
                 );
                 worst_v = worst_v.max(rv);
                 worst_a = worst_a.max(ra);
                 if rv > 1.0 + options.tolerance || ra > 1.0 + options.tolerance {
-                    split[i] = true;
+                    *split_i = true;
                 }
             }
             if worst_v <= 1.0 + options.tolerance && worst_a <= 1.0 + options.tolerance {
@@ -691,7 +691,7 @@ fn validate_sigma_coeffs(bern: &[f64]) -> Result<()> {
             sample(t);
         }
     }
-    if !(hi > 0.0) || lo <= 1e-12 * hi {
+    if hi.partial_cmp(&0.0) != Some(core::cmp::Ordering::Greater) || lo <= 1e-12 * hi {
         return Err(Error::ZeroSpeed);
     }
     Ok(())
@@ -1245,7 +1245,10 @@ where
             });
         }
         let len = path.length();
-        if !((profile.length() - len).abs() <= 1e-9 * len) {
+        if !matches!(
+            (profile.length() - len).abs().partial_cmp(&(1e-9 * len)),
+            Some(core::cmp::Ordering::Less | core::cmp::Ordering::Equal)
+        ) {
             return Err(Error::InvalidInput {
                 what: "profile length does not match path length",
             });
@@ -1473,9 +1476,9 @@ mod impls {
         let cum = sp.cumulative_lengths();
         let n = sp.segments().len();
         let mut out = Vec::new();
-        for k in 1..n {
+        for (k, cum_k) in cum.iter().enumerate().take(n).skip(1) {
             out.push(Joint {
-                s: cum[k].to_f64(),
+                s: cum_k.to_f64(),
                 before: Location {
                     segment: k - 1,
                     param: 1.0,

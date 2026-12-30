@@ -441,7 +441,7 @@ impl core::str::FromStr for Rational {
             .ok_or_else(|| err("exponent overflow"))?;
         let (mut num, mut den) = (mant, BigUint::one());
         if shift >= 0 {
-            num = num * BigUint::from(10u32).pow(shift as u32);
+            num *= BigUint::from(10u32).pow(shift as u32);
         } else {
             den = BigUint::from(10u32).pow((-shift) as u32);
         }

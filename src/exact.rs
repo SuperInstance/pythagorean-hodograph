@@ -303,7 +303,7 @@ pub fn poly_sqrt(p: &RatPoly, budget: ExactBudget) -> Result<Option<RatPoly>> {
 /// return `(scale, s)` with `p = scale·s²`, `scale > 0` rational and
 /// `s ∈ ℚ[t]` (spec §7.4). A rational polynomial is a real square iff
 /// its leading coefficient is positive and its monic part is a square
-/// in ℚ[t] (the monic square root of a monic rational polynomial has
+/// in ℚ\[t\] (the monic square root of a monic rational polynomial has
 /// rational coefficients). Normalisation: if `lc(p)` is a square `q²`
 /// in ℚ then `scale = 1` and `s = q·m` with `m` the monic root; else
 /// `scale = lc(p)` and `s = m` (monic). The zero polynomial returns
@@ -323,17 +323,11 @@ pub fn poly_sqrt_real(p: &RatPoly, budget: ExactBudget) -> Result<Option<(Ration
     }
     if lc.sqrt_exact().is_some() {
         // Leading coefficient is a rational square: scale 1.
-        return Ok(match poly_sqrt(p, budget)? {
-            Some(s) => Some((Rational::one(), s)),
-            None => None,
-        });
+        return Ok(poly_sqrt(p, budget)?.map(|s| (Rational::one(), s)));
     }
     // Otherwise scale = lc and the monic part must be a rational square.
     let m = p.monic();
-    Ok(match poly_sqrt(&m, budget)? {
-        Some(s) => Some((lc, s)),
-        None => None,
-    })
+    Ok(poly_sqrt(&m, budget)?.map(|s| (lc, s)))
 }
 
 /// The verdict of a PH verification (0.2, spec §7.4).
@@ -365,6 +359,14 @@ pub enum PhVerdict {
 impl PhVerdict {
     /// True iff PH with `scale == 1`: σ itself is rational, so arc
     /// length is rational at rational parameters.
+    ///
+    /// This is a statement about the *speed*, not about the
+    /// pre-image: a curve can have a rational speed and still have
+    /// no pre-image in ℚ(i)\[ξ\] — the hodograph may be `c·w²` with
+    /// `c` a rational that is not a square in ℚ(i) (see
+    /// [`has_rational_preimage`]). Use this predicate for "the arc
+    /// length is exact" and `has_rational_preimage` for "the curve
+    /// can be reconstructed from its control points exactly".
     pub fn rational_speed(&self) -> bool {
         match self {
             PhVerdict::Ph { scale, .. } => *scale == Rational::one(),
@@ -507,6 +509,18 @@ pub fn cx_sqrt_exact(z: Cx<Rational>) -> Option<Cx<Rational>> {
     Some(Cx::new(u, v))
 }
 
+/// True iff `z` has an exact square root in ℚ(i) — i.e. whether
+/// [`cx_sqrt_exact`] would succeed for it.
+///
+/// This is the *pre-image* half of the exact backend: a planar
+/// pre-image lives in ℚ(i)\[ξ\], so its leading coefficient is a
+/// square root in ℚ(i). The *speed* half is [`PhVerdict::rational_speed`]:
+/// the two are not the same question, and a curve can pass one and
+/// fail the other.
+pub fn cx_sqrt_exists_exact(z: Cx<Rational>) -> bool {
+    cx_sqrt_exact(z).is_some()
+}
+
 /// Certify an arc-length inversion bracket exactly: true iff
 /// `arc_length(lo) ≤ s ≤ arc_length(hi)` over ℚ. This is the exact
 /// backend's half of inversion (DECISIONS D1): the float solver
@@ -548,6 +562,22 @@ impl PlanarPhQuintic<Rational> {
     /// when the curve is PH but no pre-image exists in ℚ(i)\[ξ\]
     /// (e.g. `scale` not a square, or a non-primitive PH quintic
     /// `r′ = h·w²` with `h` a non-constant real factor).
+    ///
+    /// The `NoPreimage` condition, precisely: the reconstruction
+    /// needs the *hodograph* to be the square of a polynomial with
+    /// coefficients in ℚ(i), so its leading Bernstein coefficient
+    /// `h₀` (and `h₄`) must have an exact square root in ℚ(i) —
+    /// [`cx_sqrt_exists_exact`] decides that. A curve whose
+    /// hodograph is `c·w²` with `c` a rational that is not a
+    /// square in ℚ(i) — the half-scaled cubic of
+    /// [`has_rational_preimage`], where `h₀ = 1/2` — is therefore
+    /// PH, with a rational speed (`scale = 1`), and still has no
+    /// pre-image. `NoPreimage` here is an *API* boundary, not a
+    /// verdict on the curve: its arc length and its planar offset
+    /// are rational all the same (the offset `r + d·perp(r′)/σ` is
+    /// invariant under a uniform scaling of `r`, since `r′` and
+    /// `σ` scale alike). What is missing is only the *route* from
+    /// control points to the reconstructed curve.
     pub fn from_control_points_exact(ctrl: &[Vec2<Rational>; 6]) -> Result<Self> {
         // Spec §7.5: decide PH-ness first; NotPh is distinct from a PH
         // curve that merely has no pre-image in ℚ(i)[ξ] (NoPreimage).
@@ -588,6 +618,16 @@ impl PlanarPhCubic<Rational> {
     /// Reconstruct a planar PH cubic from rational control points,
     /// exactly (the cubic analogue of
     /// [`PlanarPhQuintic::from_control_points_exact`]).
+    ///
+    /// The [`Error::NoPreimage`] condition is the same as for the
+    /// quintic: the leading hodograph coefficient `h₀` must be an
+    /// exact square in ℚ(i) ([`cx_sqrt_exists_exact`]). A uniform
+    /// scaling of the control points by `1/2` keeps the curve PH
+    /// with a rational speed but moves `h₀` to `1/2`, which is not
+    /// a square in ℚ(i) — the curve is then rejected with
+    /// `NoPreimage` although its arc length and its planar offset
+    /// are rational. [`has_rational_preimage`] answers that question
+    /// without constructing anything.
     pub fn from_control_points_exact(ctrl: &[Vec2<Rational>; 4]) -> Result<Self> {
         match verify_ph_planar(&ctrl[..])? {
             PhVerdict::NotPh => {
@@ -613,6 +653,111 @@ impl PlanarPhCubic<Rational> {
         }
         Err(Error::NoPreimage)
     }
+}
+
+/// Whether the planar PH curve with these control points admits a
+/// pre-image in ℚ(i)\[ξ\] — i.e. whether the exact reconstruction
+/// (`from_control_points_exact`) can succeed.
+///
+/// # The distinction this makes explicit
+///
+/// [`PhVerdict::rational_speed`] asks whether the *speed* `σ` is
+/// rational; this asks whether the *hodograph* is the square of a
+/// polynomial with coefficients in ℚ(i). The two come apart: take
+/// the cubic PH curve with control points `(0,0), (1/3,0),
+/// (1/3,1/3), (0,1/3)` (pre-image `w = [1, i]`, arc length
+/// `2/3`) and scale every control point by `1/2`. The scaled
+/// curve is still PH with a rational speed (`scale = 1`, speed
+/// `σ/2`), but its leading hodograph coefficient is `h₀ = 1/2`,
+/// and `1/2` is not a square in ℚ(i) (`√2 ∉ ℚ(i)`), so no
+/// pre-image exists and the reconstruction returns
+/// [`Error::NoPreimage`]. The mathematics is fine — the scaled
+/// curve's arc length is rational and its planar offset is rational
+/// too, since the offset `r + d·perp(r′)/σ` is invariant under a
+/// uniform scaling of `r` (both `r′` and `σ` scale by the same
+/// factor). What 0.2.1 adds is the *predicate*, so a caller can ask
+/// the question before it runs into the refusal.
+///
+/// # Errors
+///
+/// [`Error::Unsupported`] if `ctrl` is neither a cubic (4 points)
+/// nor a quintic (6 points); [`Error::ZeroPreimage`] if the curve
+/// is degenerate (zero hodograph), as in [`verify_ph_planar`].
+pub fn has_rational_preimage(ctrl: &[Vec2<Rational>]) -> Result<bool> {
+    if ctrl.len() != 4 && ctrl.len() != 6 {
+        return Err(Error::Unsupported {
+            what: "has_rational_preimage takes cubic or quintic control points",
+        });
+    }
+    // Decide PH-ness first, as the reconstruction does: a curve that
+    // is not PH has no pre-image by definition.
+    match verify_ph_planar(ctrl)? {
+        PhVerdict::NotPh => return Ok(false),
+        PhVerdict::Ph { .. } => {}
+    }
+    Ok(if ctrl.len() == 4 {
+        cubic_preimage_exists(ctrl)
+    } else {
+        quintic_preimage_exists(ctrl)
+    })
+}
+
+/// The cubic's pre-image question: `h₀ = w₀²`, `h₁ = w₀w₁`,
+/// `h₂ = w₁²` with `w₀, w₁ ∈ ℚ(i)`.
+fn cubic_preimage_exists(ctrl: &[Vec2<Rational>]) -> bool {
+    let three = Rational::from_i64(3);
+    let mut h: [Cx<Rational>; 3] = core::array::from_fn(|_| Cx::zero());
+    for i in 0..3 {
+        let d = (ctrl[i + 1].clone() - ctrl[i].clone()) * three.clone();
+        h[i] = Cx::new(d.x, d.y);
+    }
+    let Some(w0) = cx_sqrt_exact(h[0].clone()) else {
+        return false;
+    };
+    let Some(w1p) = cx_sqrt_exact(h[2].clone()) else {
+        return false;
+    };
+    for w1sign in [Rational::one(), -Rational::one()] {
+        let w1 = w1p.clone() * w1sign;
+        if w0.clone() * w1.clone() == h[1] {
+            return true;
+        }
+    }
+    false
+}
+
+/// The quintic's pre-image question: the same factorisation the
+/// reconstruction attempts, with its two sign branches.
+fn quintic_preimage_exists(ctrl: &[Vec2<Rational>]) -> bool {
+    let five = Rational::from_i64(5);
+    let mut h: [Cx<Rational>; 5] = core::array::from_fn(|_| Cx::zero());
+    for i in 0..5 {
+        let d = (ctrl[i + 1].clone() - ctrl[i].clone()) * five.clone();
+        h[i] = Cx::new(d.x, d.y);
+    }
+    let Some(w0) = cx_sqrt_exact(h[0].clone()) else {
+        return false;
+    };
+    let Some(w2p) = cx_sqrt_exact(h[4].clone()) else {
+        return false;
+    };
+    for w2sign in [Rational::one(), -Rational::one()] {
+        let w2 = w2p.clone() * w2sign;
+        let w1 = if !w0.clone().norm_sq().is_zero() {
+            h[1].clone() / w0.clone()
+        } else if !w2.clone().norm_sq().is_zero() {
+            h[3].clone() / w2.clone()
+        } else {
+            match cx_sqrt_exact(h[2].clone() * Rational::from_ratio(3, 2)) {
+                Some(w1) => w1,
+                None => return false,
+            }
+        };
+        if hodograph_matches_exact(&[w0.clone(), w1.clone(), w2.clone()], &h) {
+            return true;
+        }
+    }
+    false
 }
 
 /// Exact check of the quintic hodograph factorisation over ℚ(i).
