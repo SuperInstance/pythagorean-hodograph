@@ -1,0 +1,10 @@
+[package]
+name = "identity-death"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+pythagorean-hodograph = { path = "../..", features = ["exact"] }
+
+[profile.release]
+opt-level = 2
