@@ -1,6 +1,7 @@
+
 [package]
 name = "pythagorean-hodograph"
-version = "0.2.0"
+version = "0.2.2"
 edition = "2021"
 rust-version = "1.81"
 license = "MIT"
@@ -9,8 +10,8 @@ readme = "README.md"
 repository = "https://github.com/SuperInstance/pythagorean-hodograph"
 homepage = "https://crates.io/crates/pythagorean-hodograph"
 documentation = "https://docs.rs/pythagorean-hodograph"
-keywords = ["geometry", "bezier", "cnc", "motion-planning", "exact-arithmetic"]
-categories = ["mathematics", "no-std", "science"]
+keywords = ["bezier", "cnc", "toolpath", "curve", "motion-planning"]
+categories = ["science", "no-std", "mathematics"]
 exclude = ["/docs", "/.github"]
 
 [features]
