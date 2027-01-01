@@ -1,18 +1,17 @@
-
 [package]
 name = "pythagorean-hodograph"
-version = "0.2.2"
+version = "0.2.3"
 edition = "2021"
 rust-version = "1.81"
-license = "MIT"
 description = "Pythagorean-hodograph curves with certified exactness: planar and spatial PH curves from public pre-images, all Hermite branches returned, exact arc length over the rationals."
-readme = "README.md"
+license = "MIT OR Apache-2.0"
 repository = "https://github.com/SuperInstance/pythagorean-hodograph"
 homepage = "https://crates.io/crates/pythagorean-hodograph"
 documentation = "https://docs.rs/pythagorean-hodograph"
+readme = "README.md"
 keywords = ["bezier", "cnc", "toolpath", "curve", "motion-planning"]
 categories = ["science", "no-std", "mathematics"]
-exclude = ["/docs", "/.github"]
+exclude = ["/docs", "/.github", "target"]
 
 [features]
 default = ["std"]
