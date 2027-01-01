@@ -175,8 +175,8 @@ where
                 return start.clone();
             }
             let mut acc = start.clone() - start.clone(); // zero of the coefficient type
-            for j in 0..k {
-                acc = acc + self.coeffs[j].clone();
+            for c in self.coeffs.iter().take(k) {
+                acc = acc + c.clone();
             }
             start.clone() + acc / n1.clone()
         };

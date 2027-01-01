@@ -91,7 +91,7 @@ dependencies = [
 
 [[package]]
 name = "pythagorean-hodograph"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "glam 0.24.2",
  "glam 0.34.4",
